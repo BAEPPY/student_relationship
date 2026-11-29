@@ -125,6 +125,8 @@ export function retentionView(room, now = new Date(), months = RETENTION_MONTHS)
 /** 모든 교실에 보관 정책을 적용합니다 (예약 작업/서버 시작 시). */
 export async function purgeAll(store, now = new Date()) {
   const result = { rooms: 0, deletedRooms: 0, deletedRounds: 0 };
+  // 하루 사용 횟수 기록(악용 방지 한도)은 일주일이 지나면 지웁니다
+  if (typeof store.pruneCounters === 'function') await store.pruneCounters(new Date(new Date(now).getTime() - 7 * 86400000).toISOString());
   const rooms = await store.listRooms();
   for (const snapshot of rooms) {
     result.rooms++;

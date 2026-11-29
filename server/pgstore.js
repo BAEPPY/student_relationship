@@ -26,6 +26,18 @@ export class PgStore {
     )`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS rooms_admin_token ON rooms ((data->>'adminToken'))`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS rooms_students ON rooms USING GIN ((data->'students'))`);
+    // 하루 사용 횟수(악용 방지 한도)를 세는 작은 표. 이 표를 못 만들어도 교실 기능은 그대로 돌아가야 하므로, 실패하면 한도 없이 동작합니다
+    try {
+      await this.pool.query(`CREATE TABLE IF NOT EXISTS counters (
+        key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`);
+      this.countersReady = true;
+    } catch (err) {
+      this.countersReady = false;
+      console.error('[pgstore] 사용 횟수 표(counters)를 만들지 못해 하루 한도 없이 동작합니다.', err);
+    }
     return this;
   }
 
@@ -75,6 +87,29 @@ export class PgStore {
 
   async deleteRoom(id) {
     await this.pool.query('DELETE FROM rooms WHERE id = $1', [id]);
+  }
+
+  /** 사용 횟수 세기: key 의 값이 limit 보다 작을 때만 1 올립니다 (한 문장이라 동시에 불러도 한도를 넘지 않아요). */
+  async bumpCounter(key, limit) {
+    if (!this.countersReady) return { ok: true, count: 0 };
+    if (!(limit >= 1)) return { ok: false, count: 0 };
+    const { rows } = await this.pool.query(
+      'INSERT INTO counters (key, count, updated_at) VALUES ($1, 1, now()) ON CONFLICT (key) DO UPDATE SET count = counters.count + 1, updated_at = now() WHERE counters.count < $2 RETURNING count',
+      [key, limit],
+    );
+    return rows.length ? { ok: true, count: rows[0].count } : { ok: false, count: limit };
+  }
+
+  async peekCounter(key) {
+    if (!this.countersReady) return 0;
+    const { rows } = await this.pool.query('SELECT count FROM counters WHERE key = $1', [key]);
+    return rows[0]?.count || 0;
+  }
+
+  async pruneCounters(before) {
+    if (!this.countersReady) return 0;
+    const result = await this.pool.query('DELETE FROM counters WHERE updated_at < $1', [before]);
+    return result?.rowCount || 0;
   }
 
   async findRoomByAdminToken(token) {

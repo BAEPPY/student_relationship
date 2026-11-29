@@ -32,6 +32,15 @@ export class FakePool {
     const clone = (v) => JSON.parse(JSON.stringify(v));
     const rows = this.rows;
     if (/^CREATE/.test(text)) return { rows: [] };
+    if (/^INSERT INTO counters/.test(text)) {
+      this.counters ||= new Map();
+      const count = this.counters.get(params[0]) || 0;
+      if (count >= params[1]) return { rows: [] };
+      this.counters.set(params[0], count + 1);
+      return { rows: [{ count: count + 1 }] };
+    }
+    if (/^SELECT count FROM counters/.test(text)) { const n = this.counters?.get(params[0]); return { rows: n ? [{ count: n }] : [] }; }
+    if (/^DELETE FROM counters/.test(text)) { const n = this.counters?.size || 0; this.counters?.clear(); return { rows: [], rowCount: n }; }
     if (/^INSERT INTO rooms/.test(text) || /^UPDATE rooms/.test(text)) { rows.set(params[0], JSON.parse(params[1])); return { rows: [] }; }
     if (/^DELETE FROM rooms/.test(text)) { rows.delete(params[0]); return { rows: [] }; }
     if (/WHERE id = \$1/.test(text)) { const d = rows.get(params[0]); return { rows: d ? [{ data: clone(d) }] : [] }; }

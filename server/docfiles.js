@@ -35,6 +35,7 @@ export function readZip(buf) {
   const entries = new Map();
   let p = cdOffset;
   let totalInflated = 0;
+  let actuallyInflated = 0;   // 실제로 압축을 푼 크기의 합 (목록에 적힌 크기는 속일 수 있어요)
   for (let n = 0; n < count; n++) {
     if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw fail('zip 파일이 손상됐어요.');
     const method = buf.readUInt16LE(p + 10);
@@ -58,9 +59,13 @@ export function readZip(buf) {
       if (data.length !== compSize) throw fail('zip 파일이 손상됐어요.');
       if (method === 0) return Buffer.from(data);
       if (method === 8) {
+        let out;
         try {
-          return zlib.inflateRawSync(data, { maxOutputLength: Math.min(size || LIMITS.inflated, LIMITS.inflated) });
+          out = zlib.inflateRawSync(data, { maxOutputLength: Math.min(size || LIMITS.inflated, LIMITS.inflated) });
         } catch { throw fail('zip 항목의 압축을 풀지 못했어요.'); }
+        actuallyInflated += out.length;
+        if (actuallyInflated > LIMITS.inflated) throw fail('압축을 풀면 너무 커지는 파일이에요.');
+        return out;
       }
       throw fail('지원하지 않는 zip 압축 방식이에요.');
     });
@@ -90,6 +95,8 @@ export function readCfb(buf) {
   const firstDifat = buf.readUInt32LE(68);
   const numDifat = buf.readUInt32LE(72);
   const maxSectors = Math.floor(buf.length / sectorSize);
+  // 헤더에 적힌 FAT · DIFAT 개수는 파일 크기를 넘을 수 없어요. 그대로 믿으면 조작된 파일이 끝없이 돌며 메모리를 다 써요
+  if (numFat > maxSectors || numDifat > maxSectors) throw fail('한글 파일이 손상됐어요.');
   const sectorAt = (n) => {
     const off = (n + 1) * sectorSize;
     if (n >= maxSectors || off + sectorSize > buf.length) throw fail('한글 파일이 손상됐어요.');
@@ -105,7 +112,10 @@ export function readCfb(buf) {
     fatSectors.push(s);
   }
   let difat = firstDifat;
+  const seenDifat = new Set();
   for (let n = 0; n < numDifat && difat !== ENDOFCHAIN && difat !== FREESECT; n++) {
+    if (seenDifat.has(difat)) throw fail('한글 파일이 손상됐어요.');   // 자기 자신을 다시 가리키는 사슬
+    seenDifat.add(difat);
     const arr = u32s(sectorAt(difat));
     for (let i = 0; i < arr.length - 1 && fatSectors.length < numFat; i++) {
       if (arr[i] === FREESECT) break;
@@ -113,6 +123,7 @@ export function readCfb(buf) {
     }
     difat = arr[arr.length - 1];
   }
+  if (fatSectors.length > maxSectors) throw fail('한글 파일이 손상됐어요.');
   const fat = [];
   for (const s of fatSectors) fat.push(...u32s(sectorAt(s)));
 
@@ -173,16 +184,17 @@ export function readCfb(buf) {
   // 트리를 돌며 경로 만들기
   const streams = new Map();
   const visited = new Set();
-  const walk = (idx, prefix) => {
+  const walk = (idx, prefix, depth = 0) => {
+    if (depth > 2000) throw fail('한글 파일이 손상됐어요.');   // 한쪽으로만 길게 이어 붙인 트리로 호출 스택을 넘기지 못하게
     if (idx === FREESECT || idx >= slots.length || visited.has(idx)) return;
     visited.add(idx);
     const e = slots[idx];
     if (!e) return;
-    walk(e.left, prefix);
+    walk(e.left, prefix, depth + 1);
     const path = prefix ? `${prefix}/${e.name}` : e.name;
     if (e.type === 2) streams.set(path, () => readStream(e));
-    else if (e.type === 1) walk(e.child, path);
-    walk(e.right, prefix);
+    else if (e.type === 1) walk(e.child, path, depth + 1);
+    walk(e.right, prefix, depth + 1);
   };
   walk(root.child, '');
   return streams;
@@ -307,12 +319,15 @@ export function parseHwp(buf) {
   const names = [...streams.keys()].filter((n) => /^BodyText\/Section\d+$/.test(n)).sort((a, b) => Number(a.match(/\d+$/)[0]) - Number(b.match(/\d+$/)[0]));
   if (!names.length) throw fail('한글 파일에서 본문을 찾지 못했어요.');
   const blocks = [];
+  let inflatedTotal = 0;   // 구역을 여러 개 넣어 한도를 넘기지 못하게 전체 합으로 셉니다
   for (const name of names) {
     let data = streams.get(name)();
     if (compressed) {
       try { data = zlib.inflateRawSync(data, { maxOutputLength: LIMITS.inflated }); } catch { throw fail('한글 파일의 본문을 풀지 못했어요.'); }
     }
-    blocks.push(...parseHwpSection(data));
+    inflatedTotal += data.length;
+    if (inflatedTotal > LIMITS.inflated) throw fail('압축을 풀면 너무 커지는 파일이에요.');
+    for (const block of parseHwpSection(data)) blocks.push(block);
   }
   return { format: 'hwp', blocks };
 }

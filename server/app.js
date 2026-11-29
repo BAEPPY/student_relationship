@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
@@ -44,6 +45,28 @@ const LIMITS = {
   minEach: 10,
   rounds: 36,
 };
+
+// 화면은 모두 같은 사이트의 파일만 씁니다. 꾸밈(style 속성)은 화면 코드가 직접 넣어서 허용해요.
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self'", "connect-src 'self'",
+  "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+].join('; ');
+
+// 악용 방지 한도의 기본값 (환경 변수로 바꿀 수 있고, 0 이면 한도 없음)
+const DEFAULT_LIMITS = {
+  AI_ROOM_DAILY_LIMIT: 40,    // 교실 하나가 하루에 쓸 수 있는 AI 호출 수
+  AI_DAILY_LIMIT: 100,        // 사이트 전체의 하루 AI 호출 수 (API 요금 상한)
+  ROOM_DAILY_LIMIT: 300,      // 사이트 전체에서 하루에 만들 수 있는 교실 수 (예시 · 복원 포함)
+  IMPORT_DAILY_LIMIT: 30,     // 그 가운데 JSON 복원 수 (복원은 자료가 커요)
+  CODE_FAIL_DAILY_LIMIT: 200, // 교실 만들기 코드를 틀릴 수 있는 횟수 (코드를 때려 맞히지 못하게)
+};
+function limitOf(name) {
+  const n = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_LIMITS[name];
+}
+const kstDay = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+/** 길이가 달라도 걸리는 시간이 같도록 해시끼리 견줍니다. */
+const sameSecret = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -124,6 +147,11 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     res.set('Referrer-Policy', 'no-referrer');
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('X-Frame-Options', 'DENY');
+    // 이 사이트의 스크립트 · 글꼴 · 그림만 쓰도록 제한 (혹시 화면에 끼어든 스크립트가 있어도 실행되지 않게 하는 이중 안전장치)
+    res.set('Content-Security-Policy', CSP);
+    res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    // 학생 응답이 담긴 API 응답은 브라우저나 중간 서버에 남기지 않아요 (여럿이 쓰는 컴퓨터 대비)
+    if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
     next();
   });
 
@@ -164,6 +192,50 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     const updated = await store.updateRoom(room.id, (fresh) => { ensureRounds(fresh); mutator(fresh); });
     if (!updated) throw new HttpError(404, '교실을 찾을 수 없어요. 관리자 링크를 확인해 주세요.');
     return updated;
+  }
+
+  // ---------- 악용 방지: 하루 사용 한도 · 교실 만들기 코드 ----------
+  /** 사이트 전체의 하루 횟수를 1 올립니다. 한도에 닿았으면 429 로 거절해요. (한도 0 = 제한 없음) */
+  async function spendDaily(kind, limitName, message) {
+    const limit = limitOf(limitName);
+    if (!limit || typeof store.bumpCounter !== 'function') return;
+    const result = await store.bumpCounter(`${kind}:${kstDay()}`, limit);
+    if (!result.ok) throw new HttpError(429, message);
+  }
+  /**
+   * 유료 AI 호출 직전에 부릅니다. 교실별 하루 한도와 사이트 전체 하루 한도를 차례로 확인하고 1번 쓴 것으로 기록해요.
+   * 누구나 교실을 만들 수 있기 때문에, 한도가 없으면 모르는 사람이 교실을 만들어 API 요금을 쓰게 할 수 있어요.
+   */
+  async function chargeAi(found) {
+    const roomLimit = limitOf('AI_ROOM_DAILY_LIMIT');
+    if (roomLimit) {
+      await mutateRoom(found, (room) => {
+        const day = kstDay();
+        const used = room.aiUsage?.day === day ? room.aiUsage.count : 0;
+        if (used >= roomLimit) throw new HttpError(429, `이 교실이 오늘 쓸 수 있는 AI 횟수(${roomLimit}번)를 다 썼어요. 내일 다시 시도해 주세요.`);
+        room.aiUsage = { day, count: used + 1 };
+      });
+    }
+    await spendDaily('ai', 'AI_DAILY_LIMIT', '오늘 이 사이트에서 쓸 수 있는 AI 횟수를 다 썼어요. 내일 다시 시도해 주세요. (서버의 AI_DAILY_LIMIT 으로 늘릴 수 있어요)');
+  }
+  /** 교실 만들기 코드(CREATE_CODE)가 설정된 서버에서는 코드를 아는 사람만 교실을 만들 수 있어요. */
+  const createCodeRequired = () => Boolean(process.env.CREATE_CODE);
+  async function requireCreateCode(req) {
+    if (!createCodeRequired()) return;
+    const given = String(req.body?.code ?? '');
+    // 틀린 횟수를 세어 코드를 때려 맞히지 못하게 합니다. 한도에 닿으면 그날은 맞는 코드도 받지 않아요 (맞았는지조차 알려 주지 않기 위해)
+    const failLimit = limitOf('CODE_FAIL_DAILY_LIMIT');
+    const failKey = `codefail:${kstDay()}`;
+    const locked = '교실 만들기 코드를 너무 많이 틀려서 오늘은 이 사이트에서 교실을 만들 수 없어요. 내일 다시 시도해 주세요.';
+    if (failLimit && typeof store.peekCounter === 'function' && (await store.peekCounter(failKey)) >= failLimit) throw new HttpError(429, locked);
+    if (given && sameSecret(given, process.env.CREATE_CODE)) return;
+    if (given) await spendDaily('codefail', 'CODE_FAIL_DAILY_LIMIT', locked);   // 코드를 아예 안 보낸 요청(첫 화면에서 그냥 누른 경우)은 세지 않아요
+    throw Object.assign(new HttpError(403, given ? '교실 만들기 코드가 올바르지 않아요.' : '이 사이트는 교실 만들기 코드가 있어야 교실을 만들 수 있어요.'), { code: 'CREATE_CODE' });
+  }
+  /** 교실을 새로 만드는 요청(만들기 · 예시 · 복원)을 하루 횟수에 셉니다. 코드 확인(requireCreateCode)은 각 요청의 맨 앞에서 따로 해요. */
+  async function countRoomCreation({ isImport = false } = {}) {
+    if (isImport) await spendDaily('import', 'IMPORT_DAILY_LIMIT', '오늘은 이 사이트에서 복원을 더 할 수 없어요. 내일 다시 시도해 주세요.');
+    await spendDaily('rooms', 'ROOM_DAILY_LIMIT', '오늘은 이 사이트에서 교실을 더 만들 수 없어요. 내일 다시 시도해 주세요.');
   }
 
   function findStudent(room, studentId) {
@@ -379,7 +451,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
   registerGroupRoutes(app, { requireRoom, mutateRoom, requireRound, currentRound });
   registerFollowupRoutes(app, { requireRoom, mutateRoom });
 
-  app.get('/api/health', (req, res) => res.json({ ok: true, storage: storageKind, notice: storageNotice || null, retentionMonths: RETENTION_MONTHS }));
+  app.get('/api/health', (req, res) => res.json({ ok: true, storage: storageKind, notice: storageNotice || null, retentionMonths: RETENTION_MONTHS, createCodeRequired: createCodeRequired() }));
 
   // 보관 기간이 지난 데이터 정리. CRON_SECRET 이 설정되어 있으면 그 값으로만 호출할 수 있습니다.
   const purgeHandler = async (req, res) => {
@@ -404,6 +476,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
 
   // ---------- room creation ----------
   app.post('/api/rooms', async (req, res) => {
+    await requireCreateCode(req);
     const name = cleanName(req.body?.name);
     if (!name) throw bad('교실 이름을 입력해 주세요.');
     if (name.length > LIMITS.roomName) throw bad(`교실 이름은 ${LIMITS.roomName}자 이하로 입력해 주세요.`);
@@ -418,12 +491,14 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     // 새 학년 교실로 시작할 때: 지난 교실의 1인 1역 역할 목록을 함께 가져올 수 있어요 (선택)
     const roles = carriedRoles(req.body?.roles);
     if (roles.length) room.roles = roles;
+    await countRoomCreation();   // 내용이 올바른 요청만 하루 한도에 셉니다
     await store.createRoom(room);
     res.status(201).json({ id: room.id, name: room.name, adminToken: room.adminToken, adminUrl: adminUrl(req, room), studentCount: room.students.length, roleCount: roles.length });
   });
 
   // 전체 JSON(내보내기 파일)의 복원용 원본으로 교실을 그대로 되살립니다. 선생님 열쇠와 학생 링크는 새로 발급해요.
   app.post('/api/rooms/import', async (req, res) => {
+    await requireCreateCode(req);   // 큰 파일을 검사하기 전에 먼저 확인해요
     const room = ensureRounds(restoreRoom(req.body?.backup, { name: cleanName(req.body?.name) }));
     // 보관 기간(14개월)이 지난 회차는 복원해도 곧바로 지워지므로, 여기서 미리 정리하고 알려 줍니다
     const before = room.rounds.length;
@@ -443,6 +518,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
       if (err instanceof HttpError && err.status === 400) throw err;
       throw bad('파일 내용을 읽는 중에 문제가 생겼어요. 선생님 페이지에서 내려받은 전체 JSON 파일을 고치지 않고 그대로 올려 주세요.');
     }
+    await countRoomCreation({ isImport: true });
     await store.createRoom(room);
     res.status(201).json({
       id: room.id, name: room.name, adminToken: room.adminToken, adminUrl: adminUrl(req, room),
@@ -452,6 +528,8 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
 
   // 체험용 예시 교실 (세 회차의 임의 관계 데이터 포함)
   app.post('/api/rooms/demo', async (req, res) => {
+    await requireCreateCode(req);
+    await countRoomCreation();
     const names = ['김하늘', '이도윤', '박서연', '최지우', '정민준', '강예린', '조현우', '윤서아', '임시우', '한지민', '오준서', '서다은'];
     const room = newRoom('예시 교실 (체험용)', names, 3, 1);
     const ids = room.students.map((s) => s.id);
@@ -555,6 +633,17 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     const room = await requireRoom(req);
     await store.deleteRoom(room.id);
     res.json({ ok: true });
+  });
+
+  // 선생님 관리 링크 재발급: 링크가 다른 사람에게 알려졌을 때 새 링크를 만들고 예전 링크는 바로 못 쓰게 합니다
+  app.post('/api/teacher/:adminToken/rotate', async (req, res) => {
+    const found = await requireRoom(req);
+    const room = await mutateRoom(found, (room) => {
+      if (room.adminToken !== found.adminToken) throw new HttpError(409, '링크가 이미 바뀌었어요. 새 링크로 다시 열어 주세요.');
+      room.adminToken = newToken(24);
+      room.adminRotatedAt = new Date().toISOString();
+    });
+    res.json({ adminToken: room.adminToken, adminUrl: adminUrl(req, room) });
   });
 
   // ---------- rounds ----------
@@ -883,7 +972,11 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
   app.get('/api/teacher/:adminToken/export.csv', async (req, res) => {
     const room = await requireRoom(req);
     const nameOf = Object.fromEntries(room.students.map((s) => [s.id, s.name]));
-    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    // 엑셀은 = + - @ 로 시작하는 칸을 수식으로 실행해요. 학생이 쓴 글이 수식이 되지 않게 그런 칸은 앞에 ' 를 붙여 글자로 만듭니다
+    const esc = (v) => {
+      const text = String(v ?? '');
+      return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replace(/"/g, '""')}"`;
+    };
     const rows = [['회차', '보낸 학생', '받은 학생', '관계', '선택한 이유', '직접 쓴 이유', '수정 시각'].map(esc).join(',')];
     for (const round of room.rounds) {
       // 새 학기 첫 조사: 좋은 · 안 좋은 사이는 '예전' 사이이고, 어떻게 아는 사이인지를 선택한 이유 칸에 적어요. 그냥 아는 사이도 한 줄씩 넣어요
@@ -1223,6 +1316,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     const ai = makeAi();
     const fingerprint = studentReportFingerprint(found, student.id);
     const notes = found.teacherNotes || {};
+    await chargeAi(found);
     const result = await aiStudentReport({
       ai,
       students: found.students.map((s) => ({ id: s.id, name: s.name })),
@@ -1310,6 +1404,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     if (method === 'ai') {
       if (!aiOn()) throw bad('AI 배정을 쓰려면 서버에 ANTHROPIC_API_KEY 를 설정해 주세요.');
       const ai = makeAi();
+      await chargeAi(found);
       const aiResult = await aiAssignRoles({ ai, ...inputs, profiles: round.profiles || {} });
       result = repairAssignment({ assignments: aiResult.assignments, explanations: aiResult.explanations, ...inputs });
       notes = aiResult.notes || '';
@@ -1400,6 +1495,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     const ai = makeAi();
     const history = historyForAi(found, round);   // 지난 회차(지난 달들)의 응답·돌아보기를 함께 읽어 흐름을 봅니다
     const provenance = captureAnalysisContext(found, round, { history });
+    await chargeAi(found);
     const result = await aiAnalyzeRelationships({
       ai,
       students: found.students.map((s) => ({ id: s.id, name: s.name })),
@@ -1447,6 +1543,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     const pastDeskmates = pastSeatings(found, round, 3)
       .map((p) => ({ roundName: p.roundName || '지난 자리표', pairs: deskmatePairs(p.layout, p.seats) }))
       .filter((p) => p.pairs.length);
+    await chargeAi(found);
     const result = await aiAssignSeats({
       ai,
       students,
@@ -1633,7 +1730,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     if (status >= 500) console.error(err);
     let message = status >= 500 && !err.expose ? '서버에 문제가 생겼어요. 잠시 후 다시 시도해 주세요.' : err.message;
     if (err.type === 'entity.too.large') message = req.path === '/api/rooms/import' ? '파일이 너무 커요. 복원할 수 있는 파일은 4MB 까지예요.' : '보낸 내용이 너무 커요. (파일은 6MB 까지)';
-    if (req.path.startsWith('/api')) res.status(status).json({ error: message, ...(err.code === 'DRAFT_CONFLICT' ? { code: err.code, draft: err.draft } : {}), ...(err.code === 'ROUND_CHANGED' ? { code: err.code, currentRoundId: err.currentRoundId } : {}) });
+    if (req.path.startsWith('/api')) res.status(status).json({ error: message, ...(err.code === 'DRAFT_CONFLICT' ? { code: err.code, draft: err.draft } : {}), ...(err.code === 'ROUND_CHANGED' ? { code: err.code, currentRoundId: err.currentRoundId } : {}), ...(err.code === 'CREATE_CODE' ? { code: err.code } : {}) });
     else res.status(status).type('text/plain').send(message);
   });
 

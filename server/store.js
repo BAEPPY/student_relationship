@@ -78,6 +78,34 @@ export class FileStore {
     return Object.values(this.data.rooms).find((r) => r.adminToken === token) || null;
   }
 
+  /**
+   * 사용 횟수 세기 (하루 한도 같은 악용 방지용). key 의 값이 limit 보다 작을 때만 1 올립니다.
+   * @returns {{ ok: boolean, count: number }} ok 가 false 면 한도에 닿아 올리지 않은 것
+   */
+  bumpCounter(key, limit) {
+    const counters = (this.data.counters ||= {});
+    const count = Object.hasOwn(counters, key) ? counters[key].count : 0;
+    if (!(count < limit)) return { ok: false, count };
+    counters[key] = { count: count + 1, updatedAt: new Date().toISOString() };
+    this.save();
+    return { ok: true, count: count + 1 };
+  }
+
+  /** 지금까지 센 횟수 (없으면 0) */
+  peekCounter(key) {
+    const counters = this.data.counters || {};
+    return Object.hasOwn(counters, key) ? counters[key].count : 0;
+  }
+
+  /** before(ISO 시각)보다 오래된 횟수 기록을 지웁니다. */
+  pruneCounters(before) {
+    const counters = this.data.counters || {};
+    let removed = 0;
+    for (const [key, entry] of Object.entries(counters)) if (!entry?.updatedAt || entry.updatedAt < before) { delete counters[key]; removed++; }
+    if (removed) this.save();
+    return removed;
+  }
+
   findStudentByToken(token) {
     if (!token) return null;
     for (const room of Object.values(this.data.rooms)) {

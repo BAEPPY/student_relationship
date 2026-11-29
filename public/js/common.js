@@ -41,6 +41,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   if (!res.ok) {
     const err = new Error(data?.error || `요청 실패 (${res.status})`);
     err.status = res.status;
+    err.code = data?.code || null;
     throw err;
   }
   return data;

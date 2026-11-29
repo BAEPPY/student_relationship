@@ -67,6 +67,11 @@ export const index = `<!doctype html>
           </label>
           <div class="help">학생이 <b>아는 친구</b>를 고르고, 예전에 좋은 사이였는지 · 그냥 아는 사이인지 · 안 좋은 사이였는지와 어떻게 아는 사이인지를 표시해요. 아는 친구가 없을 수도 있어서 위의 "꼭 표시해야 하는 친구 수"는 이 첫 조사에는 적용하지 않아요. 다음 달부터는 평소 조사(좋은 사이 · 안 좋은 사이)로 이어 가면 돼요. <span id="intro-kind-hint"></span></div>
         </div>
+        <div class="field hidden" id="create-code-field">
+          <label for="create-code">교실 만들기 코드</label>
+          <input type="password" id="create-code" autocomplete="off" maxlength="100" placeholder="이 사이트를 운영하는 선생님께 받은 코드">
+          <div class="help">이 사이트는 코드를 아는 사람만 교실을 만들 수 있어요. 예시 교실 체험과 JSON 복원에도 같은 코드를 써요.</div>
+        </div>
         <div id="create-error" class="alert error hidden"></div>
         <div class="btn-row">
           <button type="submit" class="btn primary" id="create-btn">교실 만들기</button>

@@ -1562,6 +1562,20 @@ function renderDataCard() {
         ? el('ul', { class: 'muted retention-log' }, recent.slice(0, 10).map((x) => el('li', { text: `${x.name} (${fmtDay(x.deletedAt)}, 응답 ${x.submitted}명)` })))
         : el('p', { class: 'muted', text: '아직 자동으로 삭제된 회차가 없어요.' }),
     ]) : null,
+    el('div', { class: 'danger-zone', id: 'rotate-zone' }, [
+      el('h3', { text: '선생님 링크 재발급' }),
+      el('p', { class: 'muted', text: '선생님 관리 링크가 다른 사람에게 알려졌다면 새 링크를 만드세요. 예전 링크는 바로 열리지 않게 돼요. 학생 QR 과 응답은 그대로예요.' }),
+      el('button', { type: 'button', class: 'btn', id: 'rotate-admin', text: '🔑 새 선생님 링크 만들기', onClick: async () => {
+        if (!confirm('선생님 관리 링크를 새로 만들까요?\n\n· 지금 링크(즐겨찾기 · 다른 기기에 저장한 것 포함)는 더 이상 열리지 않아요.\n· 새 링크로 바로 이동하니, 이동한 뒤 주소를 다시 즐겨찾기에 저장해 주세요.\n· 학생 QR 과 응답은 바뀌지 않아요.')) return;
+        try {
+          const next = await api(`${base}/rotate`, { method: 'POST' });
+          savedRooms.remove(adminToken);
+          savedRooms.add({ name: room.name, adminToken: next.adminToken, createdAt: room.createdAt });
+          clearInterval(pollTimer);
+          location.replace(`/t/${encodeURIComponent(next.adminToken)}`);
+        } catch (err) { toast(err.message, 4000); }
+      } }),
+    ]),
     el('div', { class: 'danger-zone' }, [
       el('h3', { text: '교실 삭제' }),
       el('p', { class: 'muted', text: '교실과 모든 학생 응답이 완전히 삭제돼요. 필요하면 먼저 CSV/JSON으로 내보내 두세요.' }),

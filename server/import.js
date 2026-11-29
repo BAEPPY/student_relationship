@@ -31,7 +31,7 @@ const isoOrNull = (v) => {
  * 내보내기 파일에 넣는 복원용 원본. 선생님 열쇠 · 학생 링크(토큰) · 작성 중 임시 저장 · 자동 삭제 기록은 뺍니다.
  */
 export function backupOf(room) {
-  const { adminToken, id, retentionLog, ...rest } = structuredClone(room);
+  const { adminToken, id, retentionLog, aiUsage, adminRotatedAt, ...rest } = structuredClone(room);   // aiUsage = 오늘 AI 사용 횟수 (복원할 자료가 아님)
   return {
     version: BACKUP_VERSION,
     room: {

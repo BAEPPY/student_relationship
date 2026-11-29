@@ -6,6 +6,20 @@ const studentsInput = document.getElementById('students');
 const minGoodInput = document.getElementById('min-good');
 const minBadInput = document.getElementById('min-bad');
 const introInput = document.getElementById('intro-kind');   // 🌱 새 학기 첫 조사로 시작하기
+// 🔑 교실 만들기 코드: 서버에 CREATE_CODE 가 설정된 사이트에서만 칸이 보여요 (만들기 · 예시 · 복원에 같이 보냄)
+const codeField = document.getElementById('create-code-field');
+const codeInput = document.getElementById('create-code');
+const withCode = (body = {}) => (codeInput.value.trim() ? { ...body, code: codeInput.value.trim() } : body);
+function showCodeField(focus = false) {
+  codeField.classList.remove('hidden');
+  if (focus) { codeField.scrollIntoView({ behavior: 'smooth', block: 'center' }); codeInput.focus({ preventScroll: true }); }
+}
+/** 코드가 없거나 틀려서 거절됐으면 코드 칸을 보여 주고 true 를 돌려줘요. */
+function handleCodeError(err) {
+  if (err?.code !== 'CREATE_CODE') return false;
+  showCodeField(true);
+  return true;
+}
 const errorBox = document.getElementById('create-error');
 const createBtn = document.getElementById('create-btn');
 const demoBtn = document.getElementById('demo-btn');
@@ -186,7 +200,7 @@ async function restoreFromFile(info, btn) {
   btn.disabled = true;
   showImportError('');
   try {
-    const room = await api('/api/rooms/import', { method: 'POST', body: { backup: info.backup } });
+    const room = await api('/api/rooms/import', { method: 'POST', body: withCode({ backup: info.backup }) });
     importPreview.classList.add('hidden');
     importPreview.replaceChildren();
     showResult(room, {
@@ -199,6 +213,7 @@ async function restoreFromFile(info, btn) {
     });
     toast('교실을 복원했어요.');
   } catch (err) {
+    handleCodeError(err);
     showImportError(err.message || '복원하지 못했어요.');
   } finally {
     btn.disabled = false;
@@ -263,13 +278,14 @@ form.addEventListener('submit', async (e) => {
   try {
     const room = await api('/api/rooms', {
       method: 'POST',
-      body: { name: nameInput.value, students: names, minGood: Number(minGoodInput.value), minBad: Number(minBadInput.value), ...(introInput.checked ? { kind: 'intro' } : {}), ...(carriedRoles?.length ? { roles: carriedRoles } : {}) },
+      body: withCode({ name: nameInput.value, students: names, minGood: Number(minGoodInput.value), minBad: Number(minBadInput.value), ...(introInput.checked ? { kind: 'intro' } : {}), ...(carriedRoles?.length ? { roles: carriedRoles } : {}) }),
     });
     showResult(room, { notes: [introInput.checked ? '🌱 첫 회차를 "새 학기 첫 조사"로 열었어요. 학생은 아는 친구와 예전 사이를 표시해요.' : '', room.roleCount ? `1인 1역 역할 ${room.roleCount}개를 함께 가져왔어요. 선생님 페이지의 "1인 1역"에서 확인할 수 있어요.` : ''] });
     carriedRoles = null;
     renderCarried();
     toast('교실을 만들었어요.');
   } catch (err) {
+    handleCodeError(err);
     showError(err.message);
   } finally {
     createBtn.disabled = false;
@@ -279,10 +295,11 @@ form.addEventListener('submit', async (e) => {
 demoBtn.addEventListener('click', async () => {
   demoBtn.disabled = true;
   try {
-    const room = await api('/api/rooms/demo', { method: 'POST' });
+    const room = await api('/api/rooms/demo', { method: 'POST', body: withCode() });
     showResult(room);
     toast('예시 교실을 만들었어요. 선생님 페이지에서 확인해 보세요.');
   } catch (err) {
+    handleCodeError(err);
     showError(err.message);
   } finally {
     demoBtn.disabled = false;
@@ -314,6 +331,7 @@ document.getElementById('hero-mascot').innerHTML = mascotSvg({ size: 96 });
 
 // 서버 저장소 상태 확인 (DB 미연결 등 경고)
 api('/api/health').then((h) => {
+  if (h?.createCodeRequired) showCodeField();
   if (h?.notice) {
     const box = document.getElementById('storage-notice');
     box.textContent = `⚠️ ${h.notice}`;
