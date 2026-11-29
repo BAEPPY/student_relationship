@@ -41,7 +41,7 @@ export async function openStore({
 
 export const UNAVAILABLE_NOTICE = '지금 데이터베이스에 연결하지 못하고 있어요. 저장된 교실과 응답은 지워지지 않았고, 연결되면 그대로 다시 보여요. 잠시 뒤에도 계속되면 데이터베이스(Neon 등)가 멈춰 있지 않은지와 DATABASE_URL 값을 확인해 주세요.';
 const RETRY_MS = 5000;
-const STORE_METHODS = ['getRoom', 'listRooms', 'createRoom', 'updateRoom', 'deleteRoom', 'findRoomByAdminToken', 'findStudentByToken', 'bumpCounter', 'peekCounter', 'pruneCounters'];
+const STORE_METHODS = ['getRoom', 'listRooms', 'createRoom', 'updateRoom', 'deleteRoom', 'findRoomByAdminToken', 'findStudentByToken', 'stampByAdminToken', 'stampByStudentToken', 'bumpCounter', 'peekCounter', 'pruneCounters'];
 
 /**
  * 시작할 때 DB 에 붙지 못한 서버가 쓰는 저장소.

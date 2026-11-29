@@ -89,6 +89,22 @@ export class PgStore {
     await this.pool.query('DELETE FROM rooms WHERE id = $1', [id]);
   }
 
+  /**
+   * 교실이 바뀔 때마다 달라지는 표시(수정 시각)만 읽습니다. 교실 자료(JSON 한 덩어리)를 통째로 가져오지 않아서
+   * 화면의 자동 확인이 DB 전송량을 거의 쓰지 않아요. 없는 링크면 null.
+   */
+  async stampByAdminToken(token) {
+    if (!token) return null;
+    const { rows } = await this.pool.query("SELECT (extract(epoch from updated_at) * 1000000)::bigint::text AS stamp FROM rooms WHERE data->>'adminToken' = $1 LIMIT 1", [token]);
+    return rows[0]?.stamp || null;
+  }
+
+  async stampByStudentToken(token) {
+    if (!token) return null;
+    const { rows } = await this.pool.query("SELECT (extract(epoch from updated_at) * 1000000)::bigint::text AS stamp FROM rooms WHERE data->'students' @> $1::jsonb LIMIT 1", [JSON.stringify([{ token }])]);
+    return rows[0]?.stamp || null;
+  }
+
   /** 사용 횟수 세기: key 의 값이 limit 보다 작을 때만 1 올립니다 (한 문장이라 동시에 불러도 한도를 넘지 않아요). */
   async bumpCounter(key, limit) {
     if (!this.countersReady) return { ok: true, count: 0 };

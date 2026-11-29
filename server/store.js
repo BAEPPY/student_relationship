@@ -50,9 +50,25 @@ export class FileStore {
 
   createRoom(room) {
     this.data.rooms[room.id] = room;
+    this.touch(room.id);
     this.save();
     return room;
   }
+
+  /** 교실이 바뀔 때마다 새 값이 되는 표시. 화면의 자동 확인이 "바뀐 게 있나"만 가볍게 물어볼 때 써요. */
+  touch(id) {
+    this.stamps ||= new Map();
+    this.stampSeq = (this.stampSeq || 0) + 1;
+    this.stamps.set(id, `${Date.now().toString(36)}-${this.stampSeq}`);
+  }
+  stampOf(room) {
+    if (!room) return null;
+    this.stamps ||= new Map();
+    if (!this.stamps.has(room.id)) this.touch(room.id);
+    return this.stamps.get(room.id);
+  }
+  stampByAdminToken(token) { return this.stampOf(this.findRoomByAdminToken(token)); }
+  stampByStudentToken(token) { return this.stampOf(this.findStudentByToken(token)?.room); }
 
   /**
    * 교실을 읽고-고치고-저장하는 작업을 원자적으로 수행합니다.
@@ -64,6 +80,7 @@ export class FileStore {
     const copy = structuredClone(room);
     mutator(copy);
     this.data.rooms[id] = copy;
+    this.touch(id);
     this.save();
     return copy;
   }

@@ -772,6 +772,7 @@ body.teacher .clique { min-width: 0; border: 1px solid var(--gray-200); border-r
 body.teacher .clique-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 body.teacher .clique-head .clique-show { margin-left: auto; }
 body.teacher #cliques-card .section-label { margin: 14px 0 8px; }
+body.teacher #last-updated.paused { color: #8a5a00; }
 body.teacher #known-card .section-label { margin: 14px 0 8px; }
 body.teacher #known-card[hidden] { display: none; }
 body.teacher .section-nav .nav-link[hidden] { display: none; }

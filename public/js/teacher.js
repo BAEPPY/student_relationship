@@ -24,6 +24,12 @@ let ui = {
 let popoverEl = null;
 let pollTimer = null;
 let lastLoadedAt = null;
+const POLL_MS = 20000;                 // 자동 확인 간격
+const POLL_IDLE_MS = 15 * 60 * 1000;   // 이만큼 화면을 건드리지 않으면 자동 확인을 쉬어요
+let lastStamp = null;                  // 마지막으로 본 교실의 변경 표시
+let lastActive = Date.now();           // 마지막으로 화면을 건드린 때
+let pollPaused = false;
+let pollBusy = false;
 const followupBusy = new Set();
 
 const LEVEL_LABEL = { high: '높음', medium: '주의', low: '낮음' };
@@ -101,7 +107,7 @@ async function load({ silent = false } = {}) {
     ui.roundId = state.round.id;
     savedRooms.add({ name: state.room.name, adminToken, createdAt: state.room.createdAt });
     lastLoadedAt = new Date().toISOString();
-    document.getElementById('last-updated').textContent = `업데이트 ${fmtDate(lastLoadedAt)}`;
+    renderUpdated();
     renderAll();
   } catch (err) {
     if (!silent) {
@@ -114,8 +120,16 @@ function applyUpdate(next) {
   state = next;
   ui.roundId = state.round.id;
   lastLoadedAt = new Date().toISOString();
-  document.getElementById('last-updated').textContent = `업데이트 ${fmtDate(lastLoadedAt)}`;
+  renderUpdated();
   renderAll();
+}
+
+/** 머리의 "업데이트 …" 글. 자동 확인이 쉬는 중이면 그 사실도 함께 알려요. */
+function renderUpdated() {
+  const node = document.getElementById('last-updated');
+  if (!node) return;
+  node.textContent = `${lastLoadedAt ? `업데이트 ${fmtDate(lastLoadedAt)}` : ''}${pollPaused ? ' · 자동 확인 쉬는 중 (화면을 누르면 다시 시작)' : ''}`;
+  node.classList.toggle('paused', pollPaused);
 }
 
 async function action(promise, okMessage) {
@@ -1594,8 +1608,27 @@ function renderDataCard() {
 }
 
 // ---------- 시작 ----------
+// 자동 확인: 20초마다 "바뀐 게 있나"만 가볍게 묻고, 바뀌었을 때만 교실을 다시 불러옵니다.
+// (예전에는 20초마다 교실 자료를 통째로 다시 받아서, 화면을 켜 두기만 해도 DB 전송량과 가동 시간을 계속 썼어요)
+// 화면을 15분 동안 건드리지 않으면 쉬었다가, 다시 건드리거나 탭으로 돌아오면 바로 확인하고 이어 갑니다.
 load();
-pollTimer = setInterval(() => {
+async function pollTick() {
   const typing = document.activeElement?.matches?.('input, textarea');
-  if (document.visibilityState === 'visible' && !popoverEl && !typing) load({ silent: true });
-}, 20000);
+  if (document.visibilityState !== 'visible' || popoverEl || typing || !state || pollBusy) return;
+  if (Date.now() - lastActive > POLL_IDLE_MS) { if (!pollPaused) { pollPaused = true; renderUpdated(); } return; }
+  pollBusy = true;
+  try {
+    const { stamp } = await api(`${base}/stamp`);
+    if (stamp !== lastStamp) { lastStamp = stamp; await load({ silent: true }); }
+  } catch { /* 연결이 잠깐 끊겼으면 다음 번에 다시 확인해요 */ } finally { pollBusy = false; }
+}
+function markActive() {
+  lastActive = Date.now();
+  if (!pollPaused) return;
+  pollPaused = false;
+  renderUpdated();
+  void pollTick();   // 쉬는 동안 바뀐 것이 있으면 바로 반영
+}
+for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart']) window.addEventListener(type, markActive, { passive: true });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { markActive(); void pollTick(); } });
+pollTimer = setInterval(pollTick, POLL_MS);

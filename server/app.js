@@ -599,6 +599,24 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     res.status(201).json({ id: room.id, name: room.name, adminToken: room.adminToken, adminUrl: adminUrl(req, room), studentCount: room.students.length });
   });
 
+  // ---------- 자동 확인용 가벼운 요청 ----------
+  // 화면은 일정 간격으로 "바뀐 게 있나"만 묻고, 표시(stamp)가 달라졌을 때만 교실을 다시 불러옵니다.
+  // 교실 자료를 통째로 읽지 않으므로 화면을 켜 둬도 DB 전송량을 거의 쓰지 않아요.
+  const stampOf = async (method, token) => {
+    if (typeof store[method] !== 'function') return String(Date.now());   // 표시를 모르는 저장소면 늘 '바뀜'으로 (예전처럼 매번 다시 불러옴)
+    return store[method](token);
+  };
+  app.get('/api/teacher/:adminToken/stamp', async (req, res) => {
+    const stamp = await stampOf('stampByAdminToken', req.params.adminToken);
+    if (!stamp) throw new HttpError(404, '교실을 찾을 수 없어요. 관리자 링크를 확인해 주세요.');
+    res.json({ stamp });
+  });
+  app.get('/api/student/:token/stamp', async (req, res) => {
+    const stamp = await stampOf('stampByStudentToken', req.params.token);
+    if (!stamp) throw new HttpError(404, '링크가 올바르지 않아요. 선생님께 QR 코드를 다시 받아 주세요.');
+    res.json({ stamp });
+  });
+
   // ---------- teacher API ----------
   app.get('/api/teacher/:adminToken', async (req, res) => {
     const room = await requireRoom(req);

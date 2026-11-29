@@ -29,6 +29,9 @@ let pollTimer = null;       // 화면이 보이는 동안 마감 여부를 주�
 
 const PARTNER_MAX = 3;      // 짝에게 바라는 점은 3개까지
 const POLL_MS = 60000;      // 화면을 켜 둔 채로 있어도 1분 안에 마감 창이 뜨게 확인하는 간격
+const POLL_IDLE_MS = 10 * 60 * 1000;   // 이만큼 화면을 건드리지 않으면 주기 확인을 쉬어요 (켜 둔 채 잊은 화면이 서버를 계속 부르지 않게)
+let lastStamp = null;       // 마지막으로 본 교실의 변경 표시 (같으면 다시 불러오지 않아요)
+let lastActive = Date.now();
 const CLOSED_TITLE = '이번 달은 마감되었습니다! 🙏';
 const REOPENED_TEXT = '선생님이 조사를 다시 열었어. 이어서 할 수 있어.';
 const REASON_MIN = 10;      // 하고 싶은 이유 최소 글자 수
@@ -1526,12 +1529,28 @@ function applyLockChange(next) {
 
 // ---------- 주기 확인 ----------
 // 화면이 보이는 동안 1분마다 마감 여부를 확인합니다. 숨겨지면 멈추고, 다시 보이면 visibilitychange 가 바로 확인한 뒤 다시 시작합니다.
+// 먼저 "바뀐 게 있나"만 가볍게 묻고, 바뀌었을 때만 내 화면 자료를 다시 받아요.
+async function pollTick() {
+  if (document.visibilityState !== 'visible' || refreshPromise || !data) return;
+  if (Date.now() - lastActive > POLL_IDLE_MS) return;
+  try {
+    const { stamp } = await api(`/api/student/${encodeURIComponent(token)}/stamp`);
+    if (stamp === lastStamp) return;
+    lastStamp = stamp;
+  } catch { return; }   // 잠깐 연결이 안 되면 다음 번에 다시 확인
+  void refreshStudent();
+}
 function startPolling() {
   if (pollTimer) return;
-  pollTimer = setInterval(() => {
-    if (document.visibilityState === 'visible' && !refreshPromise) void refreshStudent();
-  }, POLL_MS);
+  pollTimer = setInterval(() => { void pollTick(); }, POLL_MS);
 }
+// 한동안 쉬다가 다시 화면을 건드리면 바로 한 번 확인해요 (그 사이 마감됐을 수 있으니)
+function markActive() {
+  const wasIdle = Date.now() - lastActive > POLL_IDLE_MS;
+  lastActive = Date.now();
+  if (wasIdle) void pollTick();
+}
+for (const type of ['pointerdown', 'keydown', 'touchstart']) window.addEventListener(type, markActive, { passive: true });
 function stopPolling() {
   clearInterval(pollTimer);
   pollTimer = null;
@@ -1561,7 +1580,7 @@ for (const event of ['input', 'change', 'click']) app.addEventListener(event, ca
 function checkpoint() { captureDraft(); void draftStore?.flush({ keepalive: true }); }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { checkpoint(); stopPolling(); }
-  else { void refreshStudent(); startPolling(); }
+  else { lastActive = Date.now(); void refreshStudent(); startPolling(); }   // 탭으로 돌아온 것도 '쓰는 중'으로 봐요
 });
 window.addEventListener('pagehide', checkpoint);
 window.addEventListener('pageshow', (e) => { if (e.persisted) void refreshStudent(); });
