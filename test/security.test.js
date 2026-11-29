@@ -328,6 +328,9 @@ describe('데이터베이스에 연결하지 못할 때 (서버리스)', () => {
       let health = (await app.call('/api/health')).json;
       assert.equal(health.storage, 'unavailable');
       assert.match(health.notice, /연결하지 못하고 있어요/);
+      assert.equal(health.storageReason, 'refused');
+      assert.match(health.notice, /이유: 데이터베이스가 연결을 받지 않아요/);
+      assert.ok(!health.notice.includes('example.invalid'), '안내에 주소를 넣지 않아요');
       let res = await app.call(`/api/teacher/${seeded.adminToken}`);
       assert.equal(res.status, 503);
       assert.match(res.json.error, /데이터베이스에 연결하지 못하고 있어요/);
@@ -349,9 +352,31 @@ describe('데이터베이스에 연결하지 못할 때 (서버리스)', () => {
       health = (await app.call('/api/health')).json;
       assert.equal(health.storage, 'postgres');
       assert.equal(health.notice, null);
+      assert.equal(health.storageReason, undefined);
       assert.equal((await newRoom(app.call)).status, 201);
       assert.equal(attempts, 3, '한 번 붙으면 다시 연결하지 않아요');
     } finally { console.error = quiet; await app?.close(); }
+  });
+
+  test('연결 오류를 종류로만 바꿔 알린다 (주소 · 사용자 이름은 내보내지 않음)', async () => {
+    const { failureReason } = await import('../server/storage.js');
+    const code = (message, extra = {}) => failureReason(Object.assign(new Error(message), extra)).code;
+    assert.equal(code('password authentication failed for user "neondb_owner"', { code: '28P01' }), 'auth');
+    assert.equal(code('getaddrinfo ENOTFOUND ep-cool-name-123.us-east-2.aws.neon.tech', { code: 'ENOTFOUND' }), 'dns');
+    assert.equal(code('Your account or project has exceeded the compute time quota. Upgrade your plan to increase limits.'), 'quota');
+    assert.equal(code('The endpoint has been disabled. Enable it using Neon API and retry.'), 'endpoint');
+    assert.equal(code('database "neondb" does not exist', { code: '3D000' }), 'missing');
+    assert.equal(code('connect ECONNREFUSED 127.0.0.1:5432', { code: 'ECONNREFUSED' }), 'refused');
+    assert.equal(code('Connection terminated due to connection timeout'), 'refused');
+    assert.equal(code('timeout expired'), 'timeout');
+    assert.equal(code('self-signed certificate in certificate chain'), 'tls');
+    assert.equal(code('Invalid URL', { code: 'ERR_INVALID_URL' }), 'url');
+    assert.equal(code('something odd'), 'other');
+    assert.equal(failureReason(null).code, 'unknown');
+    for (const message of ['password authentication failed for user "neondb_owner"', 'getaddrinfo ENOTFOUND ep-cool-name-123.us-east-2.aws.neon.tech']) {
+      const { text } = failureReason(new Error(message));
+      assert.ok(!/neondb_owner|ep-cool-name|neon\.tech/.test(text), text);
+    }
   });
 
   test('DATABASE_URL 이 없는 서버리스는 예전처럼 임시 저장소(체험용)로 동작한다', async () => {

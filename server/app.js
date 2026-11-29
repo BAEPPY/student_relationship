@@ -134,7 +134,7 @@ function newRoom(name, names, minGood, minBad, kind = 'regular') {
 // aiClient: 테스트에서 가짜 Claude 클라이언트를 넣을 때만 사용합니다. 평소에는 ANTHROPIC_API_KEY 로 켭니다.
 export function createApp({ store = new FileStore(null), baseUrl = process.env.BASE_URL || '', storageNotice = null, storageKind = 'file', aiClient = null } = {}) {
   // 저장소 상태: DB 에 다시 붙는 저장소(ReconnectingStore)는 지금 상태를 직접 알려 줘요
-  const storageInfo = () => (typeof store.status === 'function' ? store.status() : { kind: storageKind, notice: storageNotice || null });
+  const storageInfo = () => (typeof store.status === 'function' ? store.status() : { kind: storageKind, notice: storageNotice || null, reason: null });
   const aiOn = () => Boolean(aiClient) || aiEnabled();
   const makeAi = () => createAiClient(aiClient ? { client: aiClient } : undefined);
   const app = express();
@@ -453,7 +453,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
   registerGroupRoutes(app, { requireRoom, mutateRoom, requireRound, currentRound });
   registerFollowupRoutes(app, { requireRoom, mutateRoom });
 
-  app.get('/api/health', (req, res) => { const info = storageInfo(); res.json({ ok: true, storage: info.kind, notice: info.notice || null, retentionMonths: RETENTION_MONTHS, createCodeRequired: createCodeRequired() }); });
+  app.get('/api/health', (req, res) => { const info = storageInfo(); res.json({ ok: true, storage: info.kind, notice: info.notice || null, ...(info.reason ? { storageReason: info.reason } : {}), retentionMonths: RETENTION_MONTHS, createCodeRequired: createCodeRequired() }); });
 
   // 보관 기간이 지난 데이터 정리. CRON_SECRET 이 설정되어 있으면 그 값으로만 호출할 수 있습니다.
   const purgeHandler = async (req, res) => {
