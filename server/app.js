@@ -453,7 +453,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
   registerGroupRoutes(app, { requireRoom, mutateRoom, requireRound, currentRound });
   registerFollowupRoutes(app, { requireRoom, mutateRoom });
 
-  app.get('/api/health', (req, res) => { const info = storageInfo(); res.json({ ok: true, storage: info.kind, notice: info.notice || null, ...(info.reason ? { storageReason: info.reason } : {}), retentionMonths: RETENTION_MONTHS, createCodeRequired: createCodeRequired() }); });
+  app.get('/api/health', (req, res) => { const info = storageInfo(); res.json({ ok: true, storage: info.kind, notice: info.notice || null, ...(info.reason ? { storageReason: info.reason, storageDetail: info.detail || null, storageHost: info.host || null } : {}), retentionMonths: RETENTION_MONTHS, createCodeRequired: createCodeRequired() }); });
 
   // 보관 기간이 지난 데이터 정리. CRON_SECRET 이 설정되어 있으면 그 값으로만 호출할 수 있습니다.
   const purgeHandler = async (req, res) => {

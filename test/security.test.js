@@ -329,6 +329,8 @@ describe('데이터베이스에 연결하지 못할 때 (서버리스)', () => {
       assert.equal(health.storage, 'unavailable');
       assert.match(health.notice, /연결하지 못하고 있어요/);
       assert.equal(health.storageReason, 'refused');
+      assert.equal(health.storageDetail, 'connect ECONNREFUSED');
+      assert.equal(health.storageHost, 'exampl….invalid');
       assert.match(health.notice, /이유: 데이터베이스가 연결을 받지 않아요/);
       assert.ok(!health.notice.includes('example.invalid'), '안내에 주소를 넣지 않아요');
       let res = await app.call(`/api/teacher/${seeded.adminToken}`);
@@ -369,6 +371,16 @@ describe('데이터베이스에 연결하지 못할 때 (서버리스)', () => {
     assert.equal(code('connect ECONNREFUSED 127.0.0.1:5432', { code: 'ECONNREFUSED' }), 'refused');
     assert.equal(code('Connection terminated due to connection timeout'), 'refused');
     assert.equal(code('timeout expired'), 'timeout');
+    assert.equal(code('timeout exceeded when trying to connect'), 'timeout');
+    const { safeDetail, hostHint } = await import('../server/storage.js');
+    assert.equal(safeDetail(new Error('password authentication failed for user "neondb_owner"')), 'password authentication failed for user "…"');
+    assert.equal(safeDetail(new Error('getaddrinfo ENOTFOUND ep-cool-name-123.us-east-2.aws.neon.tech')), 'getaddrinfo ENOTFOUND [주소]');
+    assert.equal(safeDetail(new Error('connect ECONNREFUSED 10.1.2.3:5432')), 'connect ECONNREFUSED [주소]');
+    assert.equal(safeDetail(new Error('bad postgres://user:secret@host.example.com/db here')), 'bad [주소] here');
+    assert.equal(safeDetail(new Error('Your account or project has exceeded the compute time quota. Upgrade your plan to increase limits.')), 'Your account or project has exceeded the compute time quota. Upgrade your plan to increase limits.');
+    assert.equal(hostHint('postgresql://owner:pw@ep-cool-name-123-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require'), 'ep-coo….us-east-2.aws.neon.tech');
+    assert.ok(!hostHint('postgresql://owner:s3cret@ep-cool-name-123.us-east-2.aws.neon.tech/neondb').includes('s3cret'));
+    assert.equal(hostHint('not a url'), null);
     assert.equal(code('self-signed certificate in certificate chain'), 'tls');
     assert.equal(code('Invalid URL', { code: 'ERR_INVALID_URL' }), 'url');
     assert.equal(code('something odd'), 'other');
