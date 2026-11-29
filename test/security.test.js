@@ -301,3 +301,63 @@ describe('사용 횟수 기록 (저장소)', () => {
     assert.equal(backupOf({ name: '반', students: [], rounds: [], aiUsage: { day: 'x', count: 3 }, adminRotatedAt: 'y', adminToken: 'z' }).room.aiUsage, undefined);
   });
 });
+
+describe('데이터베이스에 연결하지 못할 때 (서버리스)', () => {
+  test('빈 임시 저장소로 넘어가지 않고 503 으로 알리며, DB 가 돌아오면 스스로 다시 붙는다', async () => {
+    const { openStore, ReconnectingStore } = await import('../server/storage.js');
+    const real = await new PgStore(new FakePool()).init();
+    const seeded = { id: 'kept', name: '원래 있던 반', adminToken: 'KEPT-ADMIN-TOKEN-0123456789abcdefgh', createdAt: new Date().toISOString(), minGood: 0, minBad: 0,
+      students: [{ id: 's1', name: '가람', token: 'kept-student-token-aaaa' }, { id: 's2', name: '나래', token: 'kept-student-token-bbbb' }],
+      rounds: [{ id: 'r1', name: '2031년 1월', startedAt: new Date().toISOString(), closedAt: null, relations: {}, submissions: {} }], currentRoundId: 'r1' };
+    await real.createRoom(seeded);
+    let up = false; let attempts = 0;
+    const connect = async () => { attempts++; if (!up) throw new Error('connect ECONNREFUSED'); return real; };
+    const quiet = console.error; console.error = () => {};
+    let app;
+    try {
+      const opened = await openStore({ databaseUrl: 'postgres://example.invalid/db', serverless: true, connect });
+      assert.equal(opened.kind, 'unavailable');
+      assert.ok(opened.store instanceof ReconnectingStore);
+      assert.equal(attempts, 1);
+      let clock = 1000;
+      opened.store.now = () => clock; opened.store.lastFailure = clock;
+      app = await start(opened.store);
+
+      // 붙지 못한 동안: 화면은 열리지만 API 는 503, 아무것도 만들어지지 않는다
+      assert.equal((await app.call('/')).status, 200);
+      let health = (await app.call('/api/health')).json;
+      assert.equal(health.storage, 'unavailable');
+      assert.match(health.notice, /연결하지 못하고 있어요/);
+      let res = await app.call(`/api/teacher/${seeded.adminToken}`);
+      assert.equal(res.status, 503);
+      assert.match(res.json.error, /데이터베이스에 연결하지 못하고 있어요/);
+      assert.equal((await app.call(`/api/student/${seeded.students[0].token}`)).status, 503);
+      assert.equal((await newRoom(app.call)).status, 503);
+      assert.equal(attempts, 1, '실패한 직후 5초 동안은 다시 시도하지 않아요');
+
+      // 5초가 지나면 다시 시도 (아직 안 되면 계속 503)
+      clock += 6000;
+      assert.equal((await app.call(`/api/teacher/${seeded.adminToken}`)).status, 503);
+      assert.equal(attempts, 2);
+
+      // DB 가 돌아오면 다음 시도에서 붙고, 원래 있던 교실이 그대로 보인다
+      up = true; clock += 6000;
+      res = await app.call(`/api/teacher/${seeded.adminToken}`);
+      assert.equal(res.status, 200, res.text);
+      assert.equal(res.json.room.name, '원래 있던 반');
+      assert.equal(res.json.notice, null);
+      health = (await app.call('/api/health')).json;
+      assert.equal(health.storage, 'postgres');
+      assert.equal(health.notice, null);
+      assert.equal((await newRoom(app.call)).status, 201);
+      assert.equal(attempts, 3, '한 번 붙으면 다시 연결하지 않아요');
+    } finally { console.error = quiet; await app?.close(); }
+  });
+
+  test('DATABASE_URL 이 없는 서버리스는 예전처럼 임시 저장소(체험용)로 동작한다', async () => {
+    const { openStore } = await import('../server/storage.js');
+    const opened = await openStore({ databaseUrl: '', serverless: true });
+    assert.equal(opened.kind, 'memory');
+    assert.match(opened.notice, /저장되지 않아요/);
+  });
+});

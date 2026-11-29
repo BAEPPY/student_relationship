@@ -133,6 +133,8 @@ function newRoom(name, names, minGood, minBad, kind = 'regular') {
 
 // aiClient: 테스트에서 가짜 Claude 클라이언트를 넣을 때만 사용합니다. 평소에는 ANTHROPIC_API_KEY 로 켭니다.
 export function createApp({ store = new FileStore(null), baseUrl = process.env.BASE_URL || '', storageNotice = null, storageKind = 'file', aiClient = null } = {}) {
+  // 저장소 상태: DB 에 다시 붙는 저장소(ReconnectingStore)는 지금 상태를 직접 알려 줘요
+  const storageInfo = () => (typeof store.status === 'function' ? store.status() : { kind: storageKind, notice: storageNotice || null });
   const aiOn = () => Boolean(aiClient) || aiEnabled();
   const makeAi = () => createAiClient(aiClient ? { client: aiClient } : undefined);
   const app = express();
@@ -315,7 +317,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
       history: analyzeHistory(room),
       closerFriends: round.closerFriends || {},   // { sid: { ids, text, review, updatedAt } } 돌아보기: 친해진 친구 · 한 달은 어땠나요
       catalog: REASON_CATALOG,
-      notice: storageNotice,
+      notice: storageInfo().notice,
       ...seatingView(room, round),
       pastSeatings: pastSeatings(room, round),   // 지난 회차의 저장 자리표 (다양한 짝: 같은 짝꿍 피하기용, 최신이 앞)
       aiSeating: aiSeatingView(room, round),
@@ -451,7 +453,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
   registerGroupRoutes(app, { requireRoom, mutateRoom, requireRound, currentRound });
   registerFollowupRoutes(app, { requireRoom, mutateRoom });
 
-  app.get('/api/health', (req, res) => res.json({ ok: true, storage: storageKind, notice: storageNotice || null, retentionMonths: RETENTION_MONTHS, createCodeRequired: createCodeRequired() }));
+  app.get('/api/health', (req, res) => { const info = storageInfo(); res.json({ ok: true, storage: info.kind, notice: info.notice || null, retentionMonths: RETENTION_MONTHS, createCodeRequired: createCodeRequired() }); });
 
   // 보관 기간이 지난 데이터 정리. CRON_SECRET 이 설정되어 있으면 그 값으로만 호출할 수 있습니다.
   const purgeHandler = async (req, res) => {
@@ -1727,7 +1729,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
     const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
-    if (status >= 500) console.error(err);
+    if (status >= 500 && status !== 503) console.error(err);
     let message = status >= 500 && !err.expose ? '서버에 문제가 생겼어요. 잠시 후 다시 시도해 주세요.' : err.message;
     if (err.type === 'entity.too.large') message = req.path === '/api/rooms/import' ? '파일이 너무 커요. 복원할 수 있는 파일은 4MB 까지예요.' : '보낸 내용이 너무 커요. (파일은 6MB 까지)';
     if (req.path.startsWith('/api')) res.status(status).json({ error: message, ...(err.code === 'DRAFT_CONFLICT' ? { code: err.code, draft: err.draft } : {}), ...(err.code === 'ROUND_CHANGED' ? { code: err.code, currentRoundId: err.currentRoundId } : {}), ...(err.code === 'CREATE_CODE' ? { code: err.code } : {}) });
