@@ -17,7 +17,8 @@
 //   진한 자리일수록 더 크게 깎이도록 평균 대신 제곱평균을 써요 (빨강 두 자리가 연한 노랑 여덟 자리보다 더 깎여요).
 //   자리가 없는 학생은 100 으로 칩니다. 지난 자리표와 같은 짝꿍도 조금(가장 최근 30 · 그 전 20 · 더 전 12) 반영해요.
 
-export const CLOSENESS = Object.freeze({ '짝꿍': 1, '앞뒤': 0.85, '통로 건너': 0.55, '대각선': 0.5 });
+// '같은 모둠' = 자리 모둠이 같지만 바로 옆(짝꿍 · 앞뒤 · 대각선 · 통로 건너)은 아닌 사이. 모둠 활동을 같이 하므로 대각선보다 조금 크게 봐요
+export const CLOSENESS = Object.freeze({ '짝꿍': 1, '앞뒤': 0.85, '같은 모둠': 0.6, '통로 건너': 0.55, '대각선': 0.5 });
 export const SEVERITY = Object.freeze({ ROLE_SEAT: 45, TOGETHER_APART: 40, ZONE_MISMATCH: 40, AI_ONLY_SCALE: 0.6, AI_ONLY_MAX: 55, EXTRA_SHARE: 0.15 });
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Number(v) || 0));

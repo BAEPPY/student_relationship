@@ -7,6 +7,7 @@ import { buildPastPenalty, makeCostModel } from './seat-cost.js';
 import { pairSeverity, frontSeverity, sightSeverity, seatSeverity, severityWord, severityColor, summarize, SEVERITY, repeatSeverity, topKind, balanceScore } from './seat-level.js';
 import { searchStudents } from './name-search.js';
 import { startAiProgress } from './ai-progress.js';
+import { autoGroups, cleanGroups, groupList, renumberGroups, groupEdges, sameGroupSeatPairs, groupColor, GROUP_SIZES, DEFAULT_GROUP_SIZE, MAX_GROUP_NO } from './seat-groups.js';
 
 const adminToken = decodeURIComponent(location.pathname.split('/')[2] || '');
 const base = `/api/teacher/${encodeURIComponent(adminToken)}`;
@@ -40,6 +41,10 @@ let staleNotice = false;        // 저장 뒤에 학생 응답이 바뀌었는�
 let roleSeats = {};              // seatId -> roleId (1인 1역 담당 학생이 앉는 "역할 자리")
 let roleMode = false;            // 켜면 자리를 눌러 역할 자리를 지정/해제
 let roleModeRole = '';           // 역할 자리 지정 모드에서 고른 역할 id
+let seatGroups = {};             // seatId -> 모둠 번호 (자리 모둠: 가까이 앉은 자리끼리 묶은 모둠)
+let groupMode = false;           // 켜면 자리를 눌러 모둠을 직접 고쳐요
+let groupModeNo = 1;             // 모둠 직접 고치기에서 고른 모둠 번호
+let groupSize = DEFAULT_GROUP_SIZE;   // "자리대로 모둠 나누기"의 모둠 인원
 let aiSeating = null;            // 서버에 저장된 마지막 AI 자리 배정 결과 (teacherView.aiSeating)
 let aiBusy = false;              // AI 자리 배정 요청 중
 let saving = false;
@@ -148,7 +153,7 @@ const CLIMATE_LABEL = { cool: '냉방 중 · 바람 자리가 시원해요', war
 const pastRoundLabel = (arr) => arr.roundName || (arr.savedAt ? fmtDate(arr.savedAt) : '지난 회차');
 
 function currentPlan() {
-  return structuredClone({ layout, seats, pinned: [...pinned], options, zones, climate, roleSeats });
+  return structuredClone({ layout, seats, pinned: [...pinned], options, zones, climate, roleSeats, groups: seatGroups });
 }
 function aiConfig() {
   const fixed = {};
@@ -189,7 +194,8 @@ function loadPlan(plan) {
   zones = Object.fromEntries(Object.entries(next.zones || {}).filter(([seatId]) => valid.has(seatId)));
   climate = ['cool', 'warm'].includes(next.climate) ? next.climate : 'off';
   roleSeats = Object.fromEntries(Object.entries(next.roleSeats || {}).filter(([seatId, roleId]) => valid.has(seatId) && roleOf(roleId)));
-  selected = null; zoneMode = false; roleMode = false;
+  seatGroups = cleanGroups(next.groups, layout);
+  selected = null; zoneMode = false; roleMode = false; groupMode = false;
 }
 /** 후보 · 저장안 · 이력을 편집안으로 열어요 (편집 중이던 안은 후보로 남겨 둬요) */
 function applyToEditing(choice) {
@@ -349,9 +355,11 @@ const pairCost = (a, b) => costModel.pairCost(a, b);
 /** 분단별 좌석 id 묶음 (같은 분단 반복 페널티용) */
 const blockGroups = () => layout.blocks.map((b, bi) => { const ids = []; for (let r = 0; r < b.rows; r++) for (let c = 0; c < b.cols; c++) ids.push(`b${bi}-r${r}-c${c}`); return ids; });
 function singleSeatCost(seatId, sid) { return costModel.seatCost(seatId, sid); }
-function totalCost(assign, pairs, cache = null, groups = null) {
+function totalCost(assign, pairs, cache = null, groups = null, teamPairs = null) {
   let sum = 0;
   for (const [x, y, w] of pairs) sum += w * (cache ? cache.pairs[assign[x]]?.[assign[y]] || 0 : pairCost(assign[x], assign[y]));
+  // 자리 모둠이 같지만 바로 옆은 아닌 자리 쌍 (갈등 · 규칙 비용만, 다양한 짝 계산에는 넣지 않아요)
+  if (teamPairs) for (const [x, y, w] of teamPairs) sum += w * (cache ? cache.pairs[assign[x]]?.[assign[y]] || 0 : pairCost(assign[x], assign[y]));
   sum += costModel.varietyCost(assign, pairs, groups);   // ④ 다양한 짝 (지난 자리표가 없거나 꺼져 있으면 0)
   for (const [seatId, sid] of Object.entries(assign)) {
     if (!sid) continue;
@@ -379,20 +387,23 @@ function autoAssign(message = '후보안을 만들었어요. 저장안과 비교
     seats: Object.fromEntries(all.map((seatId) => [seatId, Object.fromEntries(ids.map((sid) => [sid, singleSeatCost(seatId, sid)]))])),
   };
   const groups = usePast() ? blockGroups() : null;
+  // 같은 모둠(바로 옆이 아닌 자리)에도 안 좋은 사이 · 떨어뜨리기 쌍이 들어가지 않게 (앞뒤 0.6 보다 조금 약하게)
+  const nearKeys = new Set(pairs.map(([x, y]) => pairKey(x, y)));
+  const teamPairs = sameGroupSeatPairs(seatGroups, layout).filter(([x, y]) => !nearKeys.has(pairKey(x, y))).map(([x, y]) => [x, y, 0.5]);
   let best = null;
   let bestCost = Infinity;
   for (let restart = 0; restart < 6; restart++) {
     const assign = { ...fixed };
     const shuffled = [...students].sort(() => Math.random() - 0.5);
     free.forEach((id, i) => { assign[id] = shuffled[i] || null; });
-    let cost = totalCost(assign, pairs, cache, groups);
+    let cost = totalCost(assign, pairs, cache, groups, teamPairs);
     let T = 40;
     for (let it = 0; it < 14000; it++) {
       const i = free[Math.floor(Math.random() * free.length)];
       const j = free[Math.floor(Math.random() * free.length)];
       if (i === j) continue;
       [assign[i], assign[j]] = [assign[j], assign[i]];
-      const next = totalCost(assign, pairs, cache, groups);
+      const next = totalCost(assign, pairs, cache, groups, teamPairs);
       const delta = next - cost;
       if (delta <= 0 || Math.random() < Math.exp(-delta / T)) cost = next;
       else [assign[i], assign[j]] = [assign[j], assign[i]];
@@ -432,7 +443,10 @@ function evaluate() {
     warnings.push(w);
   };
 
-  for (const [x, y, , label] of pairs) {
+  // 자리 모둠이 같은 쌍 가운데 바로 옆(짝꿍 · 앞뒤 · 대각선 · 통로 건너)이 아닌 쌍도 '같은 모둠'으로 함께 살펴봐요 (모둠 활동을 같이 하니까)
+  const nearKeys = new Set(pairs.map(([x, y]) => pairKey(x, y)));
+  const teamPairs = sameGroupSeatPairs(seatGroups, layout).filter(([x, y]) => !nearKeys.has(pairKey(x, y))).map(([x, y]) => [x, y, 0, '같은 모둠']);
+  for (const [x, y, , label] of [...pairs, ...teamPairs]) {
     const a = seats[x];
     const b = seats[y];
     if (!a || !b) continue;
@@ -545,6 +559,7 @@ function sanitizePlan(plan) {
     zones: Object.fromEntries(Object.entries(plan.zones || {}).filter(([seatId, zone]) => valid.has(seatId) && zone === 'ac')),
     climate: ['cool', 'warm'].includes(plan.climate) ? plan.climate : 'off',
     roleSeats: Object.fromEntries(Object.entries(plan.roleSeats || {}).filter(([seatId, roleId]) => valid.has(seatId) && roleOf(roleId))),
+    groups: cleanGroups(plan.groups, { blocks }),
   };
 }
 
@@ -552,12 +567,12 @@ function sanitizePlan(plan) {
 function evaluatePlan(plan) {
   const clean = sanitizePlan(plan);
   if (!clean) return null;
-  const keep = { layout, seats, zones, climate, roleSeats, options };
+  const keep = { layout, seats, zones, climate, roleSeats, options, groups: seatGroups };
   try {
-    ({ layout, seats, zones, climate, roleSeats, options } = clean);
+    ({ layout, seats, zones, climate, roleSeats, options, groups: seatGroups } = clean);
     return evaluate();
   } finally {
-    ({ layout, seats, zones, climate, roleSeats, options } = keep);
+    ({ layout, seats, zones, climate, roleSeats, options, groups: seatGroups } = keep);
   }
 }
 
@@ -684,7 +699,7 @@ function render() {
   climateSelect.addEventListener('change', () => { climate = climateSelect.value; dirty = true; render(); });
   const zoneBtn = el('button', { type: 'button', class: `btn ${zoneMode ? 'primary' : ''}`, id: 'zone-mode', 'aria-pressed': zoneMode ? 'true' : 'false',
     text: zoneMode ? '✓ 바람 자리 표시 끝내기' : `🌀 바람 자리 표시${zoneCount ? ` (${zoneCount}개)` : ''}`,
-    onClick: () => { zoneMode = !zoneMode; roleMode = false; selected = null; render(); if (zoneMode) toast('냉난방기 바람이 닿는 자리를 눌러 표시하거나 해제하세요. 끝나면 버튼을 다시 눌러요.', 4000); } });
+    onClick: () => { zoneMode = !zoneMode; roleMode = false; groupMode = false; selected = null; render(); if (zoneMode) toast('냉난방기 바람이 닿는 자리를 눌러 표시하거나 해제하세요. 끝나면 버튼을 다시 눌러요.', 4000); } });
   // 🎒 역할 자리 지정: 1인 1역 역할 목록이 있을 때만. 역할을 고르고 자리를 누르면 그 역할 담당 학생의 자리가 돼요
   const roles = roleList();
   if (roles.length && !roles.some((r) => r.id === roleModeRole)) roleModeRole = roles[0].id;
@@ -692,7 +707,7 @@ function render() {
   const roleRow = roles.length ? [
     el('button', { type: 'button', class: `btn ${roleMode ? 'primary' : ''}`, id: 'role-seat-mode', 'aria-pressed': roleMode ? 'true' : 'false',
       text: roleMode ? '✓ 역할 자리 지정 끝내기' : `🎒 역할 자리 지정${roleSeatCount ? ` (${roleSeatCount}개)` : ''}`,
-      onClick: () => { roleMode = !roleMode; zoneMode = false; selected = null; render(); if (roleMode) toast('역할을 고른 뒤 자리를 누르면 그 역할 담당 학생이 앉는 자리가 돼요. 같은 역할 자리를 다시 누르면 해제돼요.', 4000); } }),
+      onClick: () => { roleMode = !roleMode; zoneMode = false; groupMode = false; selected = null; render(); if (roleMode) toast('역할을 고른 뒤 자리를 누르면 그 역할 담당 학생이 앉는 자리가 돼요. 같은 역할 자리를 다시 누르면 해제돼요.', 4000); } }),
     (() => {
       const sel = el('select', { class: 'select', id: 'role-seat-role', title: '역할 자리로 지정할 역할', 'aria-label': '역할 자리로 지정할 역할' },
         roles.map((r) => el('option', { value: r.id, text: `${r.name} (담당: ${holderNames(r.id)})`, selected: roleModeRole === r.id ? true : null })));
@@ -700,6 +715,38 @@ function render() {
       return sel;
     })(),
   ] : [el('span', { class: 'muted', id: 'role-seat-hint', style: { alignSelf: 'center', fontSize: '14px' }, text: '🎒 1인 1역 역할 목록을 만들면 역할 자리를 지정할 수 있어요.' })];
+  // 👥 자리 모둠: 가까이 앉은 자리끼리 모둠으로 묶기 (자리대로 자동으로 나누거나, 자리를 눌러 직접 고치기)
+  const teams = groupList(seatGroups, layout);
+  const nextGroupNo = Math.min(MAX_GROUP_NO, (teams.length ? Math.max(...teams.map((g) => g.no)) : 0) + 1);
+  if (!teams.some((g) => g.no === groupModeNo) && groupModeNo !== nextGroupNo) groupModeNo = teams[0]?.no || 1;
+  const sizeSelect = el('select', { class: 'select', id: 'group-size', title: '한 모둠 인원', 'aria-label': '한 모둠 인원' },
+    GROUP_SIZES.map((n) => el('option', { value: n, text: `${n}명씩`, selected: groupSize === n ? true : null })));
+  sizeSelect.addEventListener('change', () => { groupSize = Number(sizeSelect.value) || DEFAULT_GROUP_SIZE; });
+  const groupNoSelect = el('select', { class: 'select', id: 'group-no', title: '자리를 눌러 넣을 모둠', 'aria-label': '자리를 눌러 넣을 모둠' }, [
+    ...teams.map((g) => el('option', { value: g.no, text: `${g.no}모둠 (${g.seatIds.length}자리)`, selected: groupModeNo === g.no ? true : null })),
+    teams.some((g) => g.no === nextGroupNo) ? null : el('option', { value: nextGroupNo, text: `새 모둠 (${nextGroupNo}모둠)`, selected: groupModeNo === nextGroupNo ? true : null }),
+  ]);
+  groupNoSelect.addEventListener('change', () => { groupModeNo = Number(groupNoSelect.value) || 1; });
+  const groupRow = [
+    el('span', { style: { fontWeight: 600, alignSelf: 'center' }, text: '👥 모둠' }),
+    sizeSelect,
+    el('button', { type: 'button', class: 'btn', id: 'auto-groups', text: teams.length ? '자리대로 다시 나누기' : '자리대로 모둠 나누기', title: '분단마다 앞줄부터 가까운 자리끼리 묶어요',
+      onClick: () => {
+        if (teams.length && !confirm('지금 모둠을 지우고 자리대로 다시 나눌까요?')) return;
+        seatGroups = autoGroups(layout, groupSize); groupModeNo = 1; dirty = true; render();
+        toast(`${groupList(seatGroups, layout).length}개 모둠으로 나눴어요. "모둠 직접 고치기"로 자리를 눌러 바꿀 수 있어요.`, 4500);
+      } }),
+    el('button', { type: 'button', class: `btn ${groupMode ? 'primary' : ''}`, id: 'group-mode', 'aria-pressed': groupMode ? 'true' : 'false',
+      text: groupMode ? '✓ 모둠 고치기 끝내기' : '✏️ 모둠 직접 고치기',
+      onClick: () => {
+        groupMode = !groupMode; zoneMode = false; roleMode = false; selected = null;
+        if (!groupMode) seatGroups = renumberGroups(seatGroups, layout);   // 끝낼 때 번호를 1, 2, 3… 으로 가지런히
+        render();
+        if (groupMode) toast('모둠을 고른 뒤 자리를 누르면 그 모둠에 들어가요. 같은 모둠 자리를 다시 누르면 빠져요.', 4500);
+      } }),
+    groupMode ? groupNoSelect : null,
+    teams.length ? el('button', { type: 'button', class: 'btn', id: 'clear-groups', text: '모둠 지우기', onClick: () => { if (!confirm('자리 모둠을 모두 지울까요?')) return; seatGroups = {}; groupMode = false; dirty = true; render(); } }) : null,
+  ];
   // 🤖 AI 자리 배정: 서버에 API 키가 있을 때만
   const aiEnabled = Boolean(data.ai?.enabled);
   const aiBtn = el('button', { type: 'button', class: 'btn', id: 'ai-seat-btn', disabled: aiEnabled && !aiBusy ? null : true,
@@ -733,6 +780,7 @@ function render() {
         for (const id of Object.keys(seats)) if (!valid.has(id)) delete seats[id];
         for (const id of Object.keys(zones)) if (!valid.has(id)) delete zones[id];
         for (const id of Object.keys(roleSeats)) if (!valid.has(id)) delete roleSeats[id];
+        seatGroups = cleanGroups(seatGroups, layout);
         pinned = new Set([...pinned].filter((id) => valid.has(id)));
         dirty = true; render();
       } }, [el('label', { text: '교실 배치', style: { fontWeight: 600, alignSelf: 'center' } }), layoutInput, el('button', { type: 'submit', class: 'btn', text: '적용' })]),
@@ -741,11 +789,13 @@ function render() {
     ]),
     el('div', { class: 'btn-row', style: { marginTop: '6px' } }, [zoneBtn, climateSelect]),
     el('div', { class: 'btn-row', style: { marginTop: '6px' } }, roleRow),
+    el('div', { class: 'btn-row', id: 'group-row', style: { marginTop: '6px' } }, groupRow),
     el('p', { class: 'muted', style: { marginTop: '8px', marginBottom: 0 }, text: '배치는 "가로x세로" 블록을 쉼표로 나눠 적어요. 예: 2x4, 2x5, 2x4 는 2명씩 앉는 분단 세 개예요. 자리를 누른 뒤 다른 자리를 누르면 서로 바뀌고, 📍 을 누르면 자동 배정에서 그 자리를 고정해요. 👓 앞자리 필요(교사 지정 또는 눈이 나쁜 편), 📝 메모 있음, ❄️ 추위 잘 탐, 🔥 더위 잘 탐, 📏 키 큼, 🌱 키 작음.' }),
     el('p', { class: 'muted', style: { marginTop: '4px', marginBottom: 0 }, text: '🌀 바람 자리: 시스템 에어컨·히터 바람이 바로 닿는 자리를 표시하면, 냉방 중 추위를 잘 타는 학생과 난방 중 더위를 잘 타는 학생이 그 자리를 가능하면 피하도록 참고해요. 학생이 고른 눈·키·추위·더위 특징도 함께 참고하며, 배정 뒤 실제 자리와 참고 사항을 확인해 주세요.' }),
     el('p', { class: 'muted', style: { marginTop: '4px', marginBottom: 0 }, text: '🎒 역할 자리: 1인 1역에서 특정 역할(예: 칠판 지킴이)을 맡은 학생이 앉을 자리를 미리 정해 두면, 자동 배정과 AI 배정이 이번 회차 담당 학생을 그 자리에 앉혀요. 담당이 아직 없으면 보통 자리처럼 써요. 🤖 AI는 관계·메모·몸 특징·성향 설문·1인 1역을 참고해 배정 후보와 먼저 살펴볼 관계를 제안해요. 관심 점수는 사건 발생 확률이 아니에요. 실명 대신 가명을 보내고 API 비용이 들어요. 비교 후 편집안에 적용하고 저장해 주세요.' }),
+    el('p', { class: 'muted', style: { marginTop: '4px', marginBottom: 0 }, text: '👥 모둠: 가까이 앉은 자리끼리 모둠으로 묶어요. "자리대로 모둠 나누기"는 분단마다 앞줄부터 고른 인원에 가깝게 나누고(2x5 분단 · 4명씩이면 5명 모둠 둘), "모둠 직접 고치기"로 자리를 눌러 바꿀 수 있어요. 모둠은 학생이 아니라 자리에 붙어서 자리를 바꿔도 구역은 그대로이고, 같은 모둠에 안 좋은 사이가 들어가면 자리 색과 균형 점수에 반영하며 자동 배정도 이를 피해요. 인쇄물에는 모둠 테두리와 이름이 함께 나와요.' }),
     el('p', { class: 'muted', style: { marginTop: '4px', marginBottom: 0 }, text: '자동 배정 우선순위: 📌 고정·🎒 역할 자리·선생님 규칙(떨어뜨리기/가까이) → 안 좋은 사이 떨어뜨리기 → 선생님이 표시한 👓 앞자리 필요 → 지난 회차 자리표와 다른 짝꿍(다양한 짝) → 학생이 고른 몸 특징(시력·추위·더위·키)은 후순위예요. 지난 회차 자리표가 없는 처음 자리표에서는 눈이 나쁜 학생이 자연히 앞줄에 가고, 그 뒤부터는 같은 짝꿍을 피하는 쪽이 먼저예요 (짝꿍 반복은 강하게, 앞뒤 반복은 약하게, 같은 분단 반복은 더 약하게).' }),
-    el('p', { class: 'muted seat-view-hint', style: { marginTop: '4px', marginBottom: 0 }, text: '자리표는 "인쇄" 옆에서 보는 방향을 고를 수 있어요. 교사 시점은 교탁에서 학생들을 바라본 모습이라 위아래와 좌우가 모두 뒤집혀요. 방향은 화면과 인쇄에만 적용되고 배정 자체는 바뀌지 않아요. 인쇄하면 학생에게 나눠 줄 수 있도록 갈등·바람 자리·역할 색과 👓📝 같은 표시를 모두 빼고 회색 네모에 이름만 나와요.' }),
+    el('p', { class: 'muted seat-view-hint', style: { marginTop: '4px', marginBottom: 0 }, text: '자리표는 "인쇄" 옆에서 보는 방향을 고를 수 있어요. 교사 시점은 교탁에서 학생들을 바라본 모습이라 위아래와 좌우가 모두 뒤집혀요. 방향은 화면과 인쇄에만 적용되고 배정 자체는 바뀌지 않아요. 인쇄하면 학생에게 나눠 줄 수 있도록 갈등·바람 자리·역할 색과 👓📝 같은 표시를 모두 빼고 회색 네모에 이름만 나와요(모둠을 나눴다면 모둠 테두리와 이름은 함께 나와요).' }),
     staleNotice ? el('div', { class: 'alert warn', style: { marginTop: '12px', marginBottom: 0, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } }, [
       el('span', { style: { flex: 1 }, text: '자리를 저장한 뒤에 학생 응답이 새로 들어왔어요. 아래 경고 목록은 최신 응답 기준이에요. 고정한 자리는 그대로 두고 다시 배정할 수 있어요.' }),
       el('button', { type: 'button', class: 'btn small primary', text: '최신 응답으로 후보 만들기', onClick: () => autoAssign('최신 응답으로 후보를 만들었어요. 비교한 뒤 편집안에 적용하고 저장해 주세요.') }),
@@ -756,15 +806,24 @@ function render() {
   // 좌석표 — 보는 방향에 따라 DOM 에 넣는 순서만 바꿔요 (CSS 로 뒤집으면 글자까지 거울상이 되니까)
   const view = SEAT_VIEWS[seatView] || SEAT_VIEWS.student;
   const order = (n, reversed) => { const idx = Array.from({ length: n }, (_, i) => i); return reversed ? idx.reverse() : idx; };
+  // 👥 모둠 구역: 자리마다 칸으로 감싸고, 모둠 가장자리에만 선을 그어 한 덩어리로 보이게 해요. 모둠 이름은 화면에서 가장 위 · 왼쪽 자리에 한 번만
+  const edges = groupEdges(seatGroups, layout);
+  const tagged = new Set();
   const blocksEl = el('div', { class: 'seat-blocks' }, order(layout.blocks.length, view.flipCols).map((bi) => {
     const b = layout.blocks[bi];
     const grid = el('div', { class: 'seat-block', style: { gridTemplateColumns: `repeat(${b.cols}, 1fr)` } });
-    for (const r of order(b.rows, view.flipRows)) for (const c of order(b.cols, view.flipCols)) grid.append(seatCard(`b${bi}-r${r}-c${c}`, ev));
+    for (const r of order(b.rows, view.flipRows)) for (const c of order(b.cols, view.flipCols)) {
+      const seatId = `b${bi}-r${r}-c${c}`;
+      const no = seatGroups[seatId];
+      const showTag = no && !tagged.has(no);
+      if (showTag) tagged.add(no);
+      grid.append(seatCell(seatId, ev, edges[seatId], view, showTag));
+    }
     return grid;
   }));
   // 교탁: 학생 시점은 위, 줄을 뒤집은 시점(교사 시점·위아래만 뒤집기)은 아래
   const podium = el('div', { class: `podium${view.flipRows ? ' below' : ''}`, text: '교탁' });
-  const chart = el('section', { class: `card seat-chart${zoneMode ? ' zone-mode' : ''}${roleMode ? ' role-mode' : ''}`, dataset: { view: seatView } }, [
+  const chart = el('section', { class: `card seat-chart${zoneMode ? ' zone-mode' : ''}${roleMode ? ' role-mode' : ''}${groupMode ? ' group-mode' : ''}`, dataset: { view: seatView } }, [
     el('div', { class: 'print-only', style: { fontWeight: 700, fontSize: '18px', marginBottom: '8px' } }, [
       `${data.room.name} 자리표`,
       view.printLabel ? el('span', { class: 'print-view-label', text: ` · ${view.printLabel}` }) : null,
@@ -825,6 +884,7 @@ function render() {
         ...memoStudents.map((s) => el('li', {}, [el('b', { text: s.name }), notes[s.id].front ? ' 👓 앞자리 필요' : '', notes[s.id].memo ? el('span', { class: 'muted', text: ` · ${notes[s.id].memo}` }) : null])),
       ]),
     ]) : null,
+    groupsPanel(ev),
     pastSeatingsPanel(),
     aiSeatingPanel(),
   ]);
@@ -871,7 +931,7 @@ function pickSearchResult() {
   const seatOf = Object.fromEntries(Object.entries(seats).map(([seatId, sid]) => [sid, seatId]));
   const target = searchStudents(data.students, searchText).find((st) => seatOf[st.id]);
   if (!target) return toast(searchText.trim() ? '자리에 앉은 학생 가운데 찾는 이름이 없어요.' : '찾을 학생 이름을 적어 주세요.');
-  zoneMode = false; roleMode = false;
+  zoneMode = false; roleMode = false; groupMode = false;
   selected = seatOf[target.id];
   render();
   document.querySelector(`.seat[data-seat="${selected}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1020,6 +1080,49 @@ function showAiDone({ moved = 0, short = 0, item } = {}) {
       { label: '닫기', id: 'ai-seat-close' },
     ],
   });
+}
+
+/** 자리 한 칸: 모둠이 있으면 모둠 색 바탕과 가장자리 선을 붙여요. 보는 방향이 뒤집히면 위·아래, 왼쪽·오른쪽 가장자리도 바꿔 줍니다 */
+function seatCell(seatId, ev, edge, view, showTag) {
+  const no = seatGroups[seatId];
+  if (!no) return el('div', { class: 'seat-cell' }, [seatCard(seatId, ev)]);
+  const top = view.flipRows ? edge.bottom : edge.top;
+  const bottom = view.flipRows ? edge.top : edge.bottom;
+  const left = view.flipCols ? edge.right : edge.left;
+  const right = view.flipCols ? edge.left : edge.right;
+  const cls = ['seat-cell', 'grouped', top ? 'edge-t' : '', right ? 'edge-r' : '', bottom ? 'edge-b' : '', left ? 'edge-l' : ''].filter(Boolean).join(' ');
+  const cell = el('div', { class: cls, dataset: { group: no } }, [
+    showTag ? el('span', { class: 'group-tag', text: `${no}모둠` }) : null,
+    seatCard(seatId, ev),
+  ]);
+  const color = groupColor(no);
+  cell.style.setProperty('--group-bg', color.bg);
+  cell.style.setProperty('--group-line', color.line);
+  return cell;
+}
+
+/** 옆 칸의 "👥 자리 모둠": 모둠마다 누가 앉는지와, 같은 모둠 안에 살펴볼 관계가 있는지 */
+function groupsPanel(ev) {
+  const teams = groupList(seatGroups, layout);
+  if (!teams.length) return null;
+  const teamOf = (sid) => { const seatId = Object.keys(seats).find((id) => seats[id] === sid); return seatId ? seatGroups[seatId] : null; };
+  return el('div', { id: 'groups-panel', style: { marginTop: '12px' } }, [
+    el('h3', { text: `👥 자리 모둠 ${teams.length}개` }),
+    el('ul', { class: 'group-list', id: 'group-list' }, teams.map((team) => {
+      const members = team.seatIds.map((seatId) => seats[seatId]).filter(Boolean);
+      const inside = ev.warnings.filter((w) => teamOf(w.a) === team.no && teamOf(w.b) === team.no);
+      const color = groupColor(team.no);
+      const dot = el('span', { class: 'group-dot', 'aria-hidden': 'true' });
+      dot.style.background = color.bg; dot.style.borderColor = color.line;
+      return el('li', { dataset: { group: team.no } }, [
+        dot, el('b', { text: `${team.no}모둠` }), el('span', { class: 'muted', text: ` ${members.length}명` }),
+        team.seatIds.length > members.length ? el('span', { class: 'muted', text: ` · 빈 자리 ${team.seatIds.length - members.length}` }) : null,
+        el('div', { class: 'group-members', text: members.length ? members.map(nameOf).join(' · ') : '아직 앉은 학생이 없어요' }),
+        inside.length ? el('div', { class: 'group-warn' }, [levelDot(inside[0].severity), `모둠 안에 살펴볼 관계 ${inside.length}쌍: ${inside.slice(0, 3).map((w) => `${nameOf(w.a)} ↔ ${nameOf(w.b)}`).join(', ')}${inside.length > 3 ? ' …' : ''}`]) : null,
+      ]);
+    })),
+    Object.keys(seats).some((seatId) => seats[seatId] && !seatGroups[seatId]) ? el('p', { class: 'muted', style: { margin: '4px 0 0', fontSize: '13px' }, text: `모둠에 들어가지 않은 자리의 학생: ${Object.keys(seats).filter((seatId) => seats[seatId] && !seatGroups[seatId]).map((seatId) => nameOf(seats[seatId])).join(', ')}` }) : null,
+  ]);
 }
 
 function seatCard(seatId, ev) {
@@ -1245,6 +1348,12 @@ function markDirty() {
 function onSeatClick(seatId) {
   if (zoneMode) {
     if (zones[seatId]) delete zones[seatId]; else zones[seatId] = 'ac';
+    dirty = true; render();
+    return;
+  }
+  if (groupMode) {
+    // 고른 모둠에 넣기, 이미 그 모둠이면 빼기
+    if (seatGroups[seatId] === groupModeNo) delete seatGroups[seatId]; else seatGroups[seatId] = groupModeNo;
     dirty = true; render();
     return;
   }

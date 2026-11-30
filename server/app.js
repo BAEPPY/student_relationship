@@ -943,7 +943,16 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
       if (!roleIds.has(roleId)) throw bad('역할 자리에 없는 역할이 있어요.');
       roleSeats[seatId] = roleId;
     }
-    return { layout, seats, pinned, options, zones, climate, roleSeats };
+    // 자리 모둠: 가까이 앉은 자리끼리 묶은 모둠 (groups: seatId → 모둠 번호 1~40). 학생이 아니라 자리에 붙어요
+    const groups = {};
+    for (const [seatId, value] of Object.entries(body.groups && typeof body.groups === 'object' ? body.groups : {})) {
+      if (!validSeat.test(seatId)) throw bad('좌석 정보가 올바르지 않아요.');
+      if (value === null || value === undefined || value === '' || value === 0) continue;
+      const no = Number(value);
+      if (!Number.isInteger(no) || no < 1 || no > 40) throw bad('모둠 번호는 1~40 사이여야 해요.');
+      groups[seatId] = no;
+    }
+    return { layout, seats, pinned, options, zones, climate, roleSeats, groups };
   }
 
   // 자리 배정 저장

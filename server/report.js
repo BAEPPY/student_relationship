@@ -238,6 +238,27 @@ export function reportDocument({ room, round, reasons = false, now = new Date() 
         roles: Array.from({ length: b.rows }, (_, r) => Array.from({ length: b.cols }, (_, c) => roleAt.get(`b${bi}-r${r}-c${c}`) || '')),
       })),
     });
+    // 👥 자리 모둠(seating.groups: 좌석 → 모둠 번호): 모둠마다 앉은 학생을 읽는 순서(분단 → 줄 → 칸)로
+    const teams = new Map();
+    seating.layout.blocks.forEach((b, bi) => {
+      for (let r = 0; r < b.rows; r++) for (let c = 0; c < b.cols; c++) {
+        const seatId = `b${bi}-r${r}-c${c}`;
+        const no = Number(seating.groups?.[seatId]);
+        if (!Number.isInteger(no) || no < 1) continue;
+        if (!teams.has(no)) teams.set(no, []);
+        const sid = seating.seats?.[seatId];
+        if (sid && stats[sid]) teams.get(no).push(nameOf(sid));
+      }
+    });
+    if (teams.size) {
+      blocks.push({
+        type: 'table',
+        caption: `자리 모둠 ${teams.size}개`,
+        columns: [{ label: '모둠', width: 0.16 }, { label: '인원', width: 0.12 }, { label: '학생', width: 0.72 }],
+        rows: [...teams.entries()].sort((x, y) => x[0] - y[0]).map(([no, names]) => [bold(`${no}모둠`), center(`${names.length}명`), names.join(' · ') || '(앉은 학생 없음)']),
+        header: true,
+      });
+    }
     const seated = new Set(Object.values(seating.seats || {}));
     const unseated = students.filter((s) => !seated.has(s.id)).map((s) => s.name);
     if (unseated.length) para(`자리가 없는 학생: ${unseated.join(', ')}`, 'muted');
