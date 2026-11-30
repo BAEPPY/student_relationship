@@ -375,32 +375,21 @@ kbd.token { font-family: monospace; font-size: 12px; background: var(--gray-100)
 .seat:hover { transform: translateY(-1px); box-shadow: var(--shadow); }
 .seat.empty { background: #fff; border-style: dashed; color: var(--gray-500); font-weight: 500; }
 .seat.selected { outline: 3px solid var(--blue); outline-offset: 2px; }
-/* 자리 색 단계 (public/js/seat-level.js): 빨강 = 바꿔 주세요 · 노랑 = 주의 · 초록 = 괜찮아요. 색을 구분하기 어려운 분을 위해 왼쪽 위에 ✕ · ! 표시도 함께 붙여요 */
-.seat.level-bad { border-color: var(--red); border-width: 2px; background: #ffe3e7; color: #a81f33; }
-.seat.level-warn { border-color: #e3ab12; background: #fff5cf; color: #7a5200; }
-.seat.level-ok { border-color: #7cc592; background: #e8f7ec; color: #1e6b32; }
-.seat .seat-level { position: absolute; top: 3px; left: 4px; width: 15px; height: 15px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; line-height: 1; color: #fff; }   /* 자리 안쪽 왼쪽 위 (바깥에 두면 옆자리 📍 와 겹쳐요) */
-.seat .seat-level.bad { background: #e23d52; }
-.seat .seat-level.warn { background: #f0b400; color: #4a3200; }
-.seat.level-bad .seat-zone, .seat.level-warn .seat-zone { left: 22px; }
-.seat.pinned .pin { background: var(--orange); }   /* 📌 고정한 자리: 테두리 색은 단계 색에 양보하고 핀 배지를 주황으로 */
+/* 자리 색 (public/js/seat-level.js): 살펴볼 정도 0~100 에 따라 초록 → 노랑 → 빨강으로 이어지는 색. 색 값은 seats.js 가 --lv-* 변수로 넣어 줘요. 색을 구분하기 어려운 분을 위해 왼쪽 위에 숫자도 함께 보여요 */
+.seat.graded { background: var(--lv-bg, var(--node-fill)); border-color: var(--lv-border, var(--node-border)); color: var(--lv-text, var(--node-text)); }
+.seat .seat-level { position: absolute; top: 3px; left: 4px; min-width: 16px; height: 15px; padding: 0 3px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; line-height: 1; background: rgba(255,255,255,.85); color: var(--lv-text); border: 1px solid var(--lv-border); }
+.seat.has-level .seat-zone { left: 28px; }
+.seat.pinned .pin { background: var(--orange); }   /* 📌 고정한 자리: 테두리 색은 자리 색에 양보하고 핀 배지를 주황으로 */
 .seat-legend { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--gray-300); }
-.seat-legend-row { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: center; font-size: 14px; }
-.seat-legend-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.seat-legend-swatch { width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; line-height: 1; }
-.seat-legend-swatch.bad { background: #ffe3e7; border-color: var(--red); color: #a81f33; }
-.seat-legend-swatch.warn { background: #fff5cf; border-color: #e3ab12; color: #7a5200; }
-.seat-legend-swatch.ok { background: #e8f7ec; border-color: #7cc592; }
-.seat-legend-help { margin: 8px 0 0; font-size: 12.5px; text-align: center; }
-.seat-legend-picked { margin: 10px auto 0; max-width: 560px; padding: 8px 12px; border-radius: 10px; border: 1.5px solid; font-size: 14px; }
-.seat-legend-picked.bad { background: #fff0f2; border-color: var(--red); }
-.seat-legend-picked.warn { background: #fffaea; border-color: #e3ab12; }
-.seat-legend-picked.ok { background: #f1faf3; border-color: #7cc592; }
+.seat-legend-scale { max-width: 460px; margin: 0 auto; }
+.seat-legend-bar { height: 14px; border-radius: 999px; border: 1px solid var(--gray-300); }
+.seat-legend-ticks { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--gray-700); margin-top: 4px; }
+.seat-legend-summary { margin: 10px 0 0; font-size: 14px; text-align: center; }
+.seat-legend-help { margin: 6px 0 0; font-size: 12.5px; text-align: center; }
+.seat-legend-picked { margin: 10px auto 0; max-width: 560px; padding: 8px 12px; border-radius: 10px; border: 1.5px solid var(--lv-border, var(--gray-300)); border-left-width: 6px; background: #fff; font-size: 14px; }
 .seat-legend-picked ul, .level-list { list-style: none; padding-left: 0; margin: 6px 0; }
 .seat-legend-picked li, .level-list li { position: relative; padding-left: 18px; margin: 3px 0; }
-.level-dot { position: absolute; left: 0; top: .45em; width: 10px; height: 10px; border-radius: 50%; }
-.level-dot.bad { background: #e23d52; }
-.level-dot.warn { background: #f0b400; }
+.level-dot { position: absolute; left: 0; top: .45em; width: 10px; height: 10px; border-radius: 50%; background: var(--lv-dot, var(--gray-300)); }
 .level-dot.none { background: var(--gray-300); width: 6px; height: 6px; left: 2px; top: .6em; }
 .seat .pin { position: absolute; top: -8px; right: -6px; font-size: 14px; background: #fff; border-radius: 50%; padding: 2px; box-shadow: 0 1px 3px rgba(0,0,0,.2); line-height: 1; }
 .seat-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 84px; padding: 0 4px; }

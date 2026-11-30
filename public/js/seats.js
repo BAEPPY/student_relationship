@@ -4,7 +4,7 @@ import { withJosa } from './josa.js';
 import { seatingMetrics, repairSeatAssignment, sameSeatConfig } from './seating-compare.js';
 import { deskmatePairs } from './seat-geometry.js';
 import { buildPastPenalty, makeCostModel } from './seat-cost.js';
-import { pairLevel, seatLevel, countLevels, LEVEL_RANK, LEVEL_LABEL, LEVEL_COLOR_NAME, LEVEL_MARK } from './seat-level.js';
+import { pairSeverity, frontSeverity, sightSeverity, seatSeverity, severityWord, severityColor, summarize, SEVERITY } from './seat-level.js';
 
 const adminToken = decodeURIComponent(location.pathname.split('/')[2] || '');
 const base = `/api/teacher/${encodeURIComponent(adminToken)}`;
@@ -382,24 +382,24 @@ function autoAssign(message = '후보안을 만들었어요. 저장안과 비교
 // ---------- 평가 ----------
 function evaluate() {
   const pairs = neighborPairs();
-  const warnings = [];     // 가까이 앉은 갈등/분리 지정 쌍 (level: 'bad' 빨강 · 'warn' 노랑 — seat-level.js)
-  const infos = [];        // 참고 사항 { text, level } (level 이 없으면 자리 색에는 반영하지 않는 참고)
+  const warnings = [];     // 가까이 앉은 갈등/분리 지정 쌍 (severity: 살펴볼 정도 0~100 — seat-level.js)
+  const infos = [];        // 참고 사항 { text, severity } (severity 가 없으면 자리 색에는 반영하지 않는 참고)
   let goodPairs = 0;
-  const issues = {};       // 자리별 까닭 { seatId: [{ level, text }] } → 자리 색(빨강 · 노랑 · 초록)과 자리 설명에 써요
-  const flag = (seatId, level, text) => { if (seatId) (issues[seatId] ||= []).push({ level, text }); };
-  const note = (text, level, seatIds = []) => { infos.push({ text, level: level || null }); if (level) for (const seatId of seatIds) flag(seatId, level, text); };
+  const issues = {};       // 자리별 까닭 { seatId: [{ severity, text }] } → 자리 색(초록 → 노랑 → 빨강)과 자리 설명에 써요
+  const flag = (seatId, severity, text) => { if (seatId) (issues[seatId] ||= []).push({ severity, text }); };
+  const note = (text, severity, seatIds = []) => { infos.push({ text, severity: severity || null }); if (severity) for (const seatId of seatIds) flag(seatId, severity, text); };
   const seatOf = {};
   for (const [seatId, sid] of Object.entries(seats)) seatOf[sid] = seatId;
   // 가까이 앉은 한 쌍을 살펴볼 관계로 올리고, 두 자리에 까닭을 적어요
   const warn = (x, y, w) => {
     const studentBad = w.ab === 'bad' || w.ba === 'bad';
-    w.level = pairLevel({ teacher: Boolean(w.teacher), studentBad, score: w.p, aiScore: w.aiP, label: w.label });
+    w.severity = pairSeverity({ teacher: Boolean(w.teacher), studentBad, score: w.p, aiScore: w.aiP, label: w.label });
     const score = Math.max(w.teacher ? 0 : w.p || 0, w.aiP || 0);
     const why = w.teacher ? `선생님이 떨어뜨리기로 정한 사이${w.note ? ` (${w.note})` : ''}`
       : w.aiOnly ? `AI가 살펴보라고 한 사이 (AI ${w.aiP}점)`
         : `${w.ab === 'bad' && w.ba === 'bad' ? '서로 안 좋은 사이' : `${withJosa(nameOf(w.ab === 'bad' ? w.a : w.b), '이')} 안 좋은 사이로 표시`}${score ? ` (관심 점수 ${score}점)` : ''}`;
-    flag(x, w.level, `${withJosa(nameOf(w.b), '와')} ${w.label} · ${why}`);
-    flag(y, w.level, `${withJosa(nameOf(w.a), '와')} ${w.label} · ${why}`);
+    flag(x, w.severity, `${withJosa(nameOf(w.b), '와')} ${w.label} · ${why}`);
+    flag(y, w.severity, `${withJosa(nameOf(w.a), '와')} ${w.label} · ${why}`);
     warnings.push(w);
   };
 
@@ -420,8 +420,8 @@ function evaluate() {
       warn(x, y, { a, b, label, p: null, aiP: ai.probability, aiReason: ai.reason || '', aiOnly: true, ab, ba });
     } else if (ab === 'good' && ba === 'good' && label === '짝꿍') goodPairs++;
   }
-  const severity = (w) => Math.max(w.p || 0, w.aiP || 0);
-  warnings.sort((p, q) => LEVEL_RANK[q.level] - LEVEL_RANK[p.level] || severity(q) - severity(p));   // 빨강 먼저, 같은 단계면 점수 높은 순
+  const scoreOf = (w) => Math.max(w.p || 0, w.aiP || 0);
+  warnings.sort((p, q) => q.severity - p.severity || scoreOf(q) - scoreOf(p));   // 살펴볼 정도가 큰 쌍부터
 
   // 🎒 역할 자리: 담당이 아닌 학생이 앉았거나, 역할 자리가 비어 있는데 담당 학생이 다른 자리에 앉은 경우.
   // 담당보다 역할 자리가 많으면 남는 역할 자리는 보통 자리라서(자동 배정·서버 보정과 같은 기준) 경고하지 않아요
@@ -439,14 +439,14 @@ function evaluate() {
     if (unmet <= 0) continue;
     for (const seatId of open.slice(0, unmet)) {
       const sid = seats[seatId];
-      if (sid) note(`${seatLabel(seatId)}: ${name} 자리인데 담당이 아닌 ${withJosa(nameOf(sid), '이')} 앉아 있어요.`, 'warn', [seatId]);
+      if (sid) note(`${seatLabel(seatId)}: ${name} 자리인데 담당이 아닌 ${withJosa(nameOf(sid), '이')} 앉아 있어요.`, SEVERITY.ROLE_SEAT, [seatId]);
     }
     for (const sid of holders) {
       if (unmet <= 0) break;
       const seatId = seatOf[sid];
       if (!seatId || seatIds.includes(seatId)) continue;
       unmet--;
-      note(`${nameOf(sid)}: ${name} 담당인데 역할 자리가 아닌 ${seatLabel(seatId)}에 앉아 있어요.`, 'warn', [seatId]);
+      note(`${nameOf(sid)}: ${name} 담당인데 역할 자리가 아닌 ${seatLabel(seatId)}에 앉아 있어요.`, SEVERITY.ROLE_SEAT, [seatId]);
     }
   }
 
@@ -456,24 +456,24 @@ function evaluate() {
     if (r.type !== 'together') continue;
     const sa = seatOf[r.a];
     const sb = seatOf[r.b];
-    if (sa && sb && !adjacent.has(pairKey(sa, sb))) note(`${nameOf(r.a)} · ${nameOf(r.b)}: 가까이 앉히기로 지정했지만 떨어져 있어요.`, 'warn', [sa, sb]);
+    if (sa && sb && !adjacent.has(pairKey(sa, sb))) note(`${nameOf(r.a)} · ${nameOf(r.b)}: 가까이 앉히기로 지정했지만 떨어져 있어요.`, SEVERITY.TOGETHER_APART, [sa, sb]);
   }
-  // 앞자리 필요(선생님 지정) 학생이 뒤에 앉음 → 선생님이 직접 정한 것이라 빨강
+  // 앞자리 필요(선생님 지정) 학생이 뒤에 앉음 → 선생님이 직접 정한 것이라 빨강 쪽 (뒤로 갈수록 진하게)
   for (const [sid, n] of Object.entries(notes)) {
     if (!n.front) continue;
     const seatId = seatOf[sid];
-    if (seatId && rowOf(seatId) >= FRONT_ROWS) note(`${nameOf(sid)}: 앞자리가 필요한데 ${rowOf(seatId) + 1}번째 줄이에요.`, 'bad', [seatId]);
+    if (seatId && rowOf(seatId) >= FRONT_ROWS) note(`${nameOf(sid)}: 앞자리가 필요한데 ${rowOf(seatId) + 1}번째 줄이에요.`, frontSeverity(rowOf(seatId)), [seatId]);
   }
-  // 학생이 고른 몸 특징과 맞지 않는 자리 → 노랑. 다양한 짝이 지난 자리표를 보고 있을 때는 의도된 결과일 수 있어 참고로만 적어요(자리 색 없음)
+  // 학생이 고른 몸 특징과 맞지 않는 자리 → 노랑 언저리. 다양한 짝이 지난 자리표를 보고 있을 때는 의도된 결과일 수 있어 참고로만 적어요(자리 색 없음)
   const soft = usePast();
   const tail = soft ? ' (지난 자리와 다른 짝을 먼저 봐서 그럴 수 있어요)' : '';
-  const bodyLevel = soft ? null : 'warn';
+  const bodySeverity = (value) => (soft ? null : value);
   for (const [sid, seatId] of Object.entries(seatOf)) {
     const body = bodyOf(sid);
-    if (body.sight === 'poor' && !notes[sid]?.front && rowOf(seatId) >= FRONT_ROWS) note(`${nameOf(sid)}: 눈이 나쁜 편이라고 했는데 ${rowOf(seatId) + 1}번째 줄이에요.${tail}`, bodyLevel, [seatId]);
+    if (body.sight === 'poor' && !notes[sid]?.front && rowOf(seatId) >= FRONT_ROWS) note(`${nameOf(sid)}: 눈이 나쁜 편이라고 했는데 ${rowOf(seatId) + 1}번째 줄이에요.${tail}`, bodySeverity(sightSeverity(rowOf(seatId))), [seatId]);
     const feel = zoneFeel(seatId);
-    if (feel === 'cool' && body.cold === 'yes') note(`${nameOf(sid)}: 추위를 잘 타는데 냉방 바람 자리예요.${tail}`, bodyLevel, [seatId]);
-    if (feel === 'warm' && body.heat === 'yes') note(`${nameOf(sid)}: 더위를 잘 타는데 난방 바람 자리예요.${tail}`, bodyLevel, [seatId]);
+    if (feel === 'cool' && body.cold === 'yes') note(`${nameOf(sid)}: 추위를 잘 타는데 냉방 바람 자리예요.${tail}`, bodySeverity(SEVERITY.ZONE_MISMATCH), [seatId]);
+    if (feel === 'warm' && body.heat === 'yes') note(`${nameOf(sid)}: 더위를 잘 타는데 난방 바람 자리예요.${tail}`, bodySeverity(SEVERITY.ZONE_MISMATCH), [seatId]);
   }
   // 지난 회차 자리표(최근 PAST_FOR_EVAL 개)와 같은 짝꿍
   let repeatCount = 0;
@@ -490,8 +490,8 @@ function evaluate() {
     }
     repeatCount = seen.size;
   }
-  const levels = countLevels(issues, Object.keys(seats).filter((seatId) => seats[seatId]));
-  return { warnings, infos, goodPairs, issues, levels, repeatCount };
+  const summary = summarize(issues, Object.keys(seats).filter((seatId) => seats[seatId]));
+  return { warnings, infos, goodPairs, issues, summary, repeatCount };
 }
 
 // ---------- 화면 ----------
@@ -635,15 +635,15 @@ function render() {
   const memoStudents = data.students.filter((s) => notes[s.id]?.memo || notes[s.id]?.front);
   const side = el('section', { class: 'card no-print' }, [
     el('div', { class: 'stat-row' }, [
-      el('div', { class: 'stat' }, [el('div', { class: 'label', text: '살펴볼 인접 관계' }), el('div', { class: 'value', text: `${ev.warnings.length}쌍`, style: { color: ev.warnings.some((w) => w.level === 'bad') ? '#d63d4f' : ev.warnings.length ? '#b26a00' : '#1e6b32' } })]),
+      el('div', { class: 'stat' }, [el('div', { class: 'label', text: '살펴볼 인접 관계' }), el('div', { class: 'value', text: `${ev.warnings.length}쌍`, style: { color: severityColor(ev.warnings[0]?.severity || 0).text } })]),
       el('div', { class: 'stat' }, [el('div', { class: 'label', text: '서로 좋은 사이 짝꿍' }), el('div', { class: 'value', text: `${ev.goodPairs}쌍` })]),
       el('div', { class: 'stat' }, [el('div', { class: 'label', text: '아직 자리 없음' }), el('div', { class: 'value', text: `${unassigned.length}명` })]),
       el('div', { class: 'stat', id: 'stat-repeat', title: `지난 회차 자리표(최근 ${PAST_FOR_EVAL}개)와 같은 짝꿍` }, [el('div', { class: 'label', text: '지난 자리와 같은 짝꿍' }), el('div', { class: 'value', text: `${ev.repeatCount || 0}쌍`, style: { color: ev.repeatCount ? '#b26a00' : '#1e6b32' } })]),
     ]),
     ev.warnings.length ? el('div', { style: { marginTop: '12px' } }, [
       el('h3', { text: '가까운 자리에서 먼저 살펴볼 관계' }),
-      el('ul', { class: 'level-list', id: 'warning-list' }, ev.warnings.map((w) => el('li', { dataset: { level: w.level } }, [
-        el('span', { class: `level-dot ${w.level}`, title: `${LEVEL_COLOR_NAME[w.level]} · ${LEVEL_LABEL[w.level]}`, 'aria-label': LEVEL_LABEL[w.level] }),
+      el('ul', { class: 'level-list', id: 'warning-list' }, ev.warnings.map((w) => el('li', { dataset: { severity: w.severity } }, [
+        levelDot(w.severity),
         el('b', { text: `${nameOf(w.a)} ↔ ${nameOf(w.b)}` }), ` · ${w.label} `,
         w.teacher
           ? el('span', { class: 'badge high', text: `교사 지정 분리${w.note ? ` · ${w.note}` : ''}` })
@@ -655,8 +655,8 @@ function render() {
     ]) : el('p', { class: 'muted', style: { marginTop: '10px' }, text: Object.keys(seats).length ? '가까운 자리에 안 좋은 사이나 분리 지정 쌍이 없어요. 👍' : '아직 배정된 자리가 없어요. "자동 배정"을 눌러 보세요.' }),
     ev.infos.length ? el('div', { style: { marginTop: '8px' } }, [
       el('h3', { text: '참고' }),
-      el('ul', { class: 'level-list muted', id: 'info-list' }, ev.infos.map((info) => el('li', { dataset: info.level ? { level: info.level } : {} }, [
-        el('span', { class: `level-dot ${info.level || 'none'}`, title: info.level ? `${LEVEL_COLOR_NAME[info.level]} · ${LEVEL_LABEL[info.level]}` : '자리 색에는 반영하지 않는 참고', 'aria-label': info.level ? LEVEL_LABEL[info.level] : '참고' }),
+      el('ul', { class: 'level-list muted', id: 'info-list' }, ev.infos.map((info) => el('li', { dataset: info.severity ? { severity: info.severity } : {} }, [
+        levelDot(info.severity),
         info.text,
       ]))),
     ]) : null,
@@ -794,39 +794,64 @@ function seatCard(seatId, ev) {
   const body = sid ? bodyOf(sid) : {};
   const zone = zones[seatId] || '';
   const roleId = roleSeats[seatId] || '';
-  const seatIssues = sid ? [...(ev.issues[seatId] || [])].sort((p, q) => LEVEL_RANK[q.level] - LEVEL_RANK[p.level]) : [];
-  const level = sid ? seatLevel(seatIssues) : '';   // 빈 자리는 색 단계가 없어요
-  const cls = ['seat', sid ? '' : 'empty', selected === seatId ? 'selected' : '', level ? `level-${level}` : '', pinned.has(seatId) ? 'pinned' : '', zone ? `zone-${zone} climate-${climate}` : '', roleId ? 'role-seat' : ''].filter(Boolean).join(' ');
+  const seatIssues = sid ? [...(ev.issues[seatId] || [])].sort((p, q) => q.severity - p.severity) : [];
+  const severity = sid ? seatSeverity(seatIssues) : null;   // 빈 자리는 색이 없어요
+  const cls = ['seat', sid ? 'graded' : 'empty', selected === seatId ? 'selected' : '', severity ? 'has-level' : '', pinned.has(seatId) ? 'pinned' : '', zone ? `zone-${zone} climate-${climate}` : '', roleId ? 'role-seat' : ''].filter(Boolean).join(' ');
   const marks = `${n?.front || body.sight === 'poor' ? '👓' : ''}${body.cold === 'yes' ? '❄️' : ''}${body.heat === 'yes' ? '🔥' : ''}${body.height === 'tall' ? '📏' : ''}${body.height === 'short' ? '🌱' : ''}${n?.memo ? '📝' : ''}`;
   const about = [sid ? nameOf(sid) : '빈 자리', ...(sid ? bodyLabels(sid) : []), n?.front ? '앞자리 필요(교사 지정)' : '', n?.memo ? `메모: ${n.memo}` : '', zone === 'ac' ? `냉난방기 바람 자리 (${CLIMATE_LABEL[climate]})` : '', roleId ? `역할 자리: ${roleNameOf(roleId)} (담당: ${holderNames(roleId)})` : ''].filter(Boolean).join(' · ');
   // 마우스를 올리면 왜 이 색인지 함께 보여요
-  const title = [about, level ? `${LEVEL_COLOR_NAME[level]} · ${LEVEL_LABEL[level]}` : '', ...seatIssues.map((i) => `${i.level === 'bad' ? '🔴' : '🟡'} ${i.text}`)].filter(Boolean).join('\n');
-  return el('button', { type: 'button', class: cls, dataset: level ? { seat: seatId, level } : { seat: seatId }, title, onClick: () => onSeatClick(seatId) }, [
-    level && level !== 'ok' ? el('span', { class: `seat-level ${level}`, text: LEVEL_MARK[level], 'aria-label': LEVEL_LABEL[level] }) : null,
+  const title = [about, sid ? `살펴볼 정도 ${severity}/100 · ${severityWord(severity)}` : '', ...seatIssues.map((i) => `• ${i.text} (${i.severity})`)].filter(Boolean).join('\n');
+  const card = el('button', { type: 'button', class: cls, dataset: sid ? { seat: seatId, severity } : { seat: seatId }, title, onClick: () => onSeatClick(seatId) }, [
+    severity ? el('span', { class: 'seat-level', text: String(severity), 'aria-label': `살펴볼 정도 ${severity}점, ${severityWord(severity)}` }) : null,
     el('span', { class: 'seat-name', text: sid ? nameOf(sid) : '빈 자리' }),
     marks ? el('span', { class: 'seat-marks', text: marks }) : null,
     zone ? el('span', { class: 'seat-zone', text: '🌀', 'aria-label': '냉난방기 바람 자리' }) : null,
     roleId ? el('span', { class: 'seat-role', text: `🎒 ${roleNameOf(roleId)}`, 'aria-label': `역할 자리: ${roleNameOf(roleId)}` }) : null,
     sid ? el('span', { class: 'pin no-print', text: pinned.has(seatId) ? '📌' : '📍', title: pinned.has(seatId) ? '고정 해제' : '이 자리 고정', onClick: (e) => { e.stopPropagation(); pinned.has(seatId) ? pinned.delete(seatId) : pinned.add(seatId); dirty = true; render(); } }) : null,
   ]);
+  if (sid) paint(card, severity);
+  return card;
 }
 
-/** 자리표 아래 범례: 색 단계별 자리 수와 기준, 선택한 자리가 왜 그 색인지 (인쇄에는 나오지 않아요) */
+/** 살펴볼 정도(0~100)에 맞는 색을 CSS 변수로 입혀요. 실제 색은 style.css 의 .graded 규칙이 이 변수를 읽어 칠합니다 (바람 자리 · 역할 자리 지정 모드와 인쇄는 스타일시트가 덮어써요) */
+function paint(node, severity) {
+  const color = severityColor(severity);
+  node.style.setProperty('--lv-bg', color.bg);
+  node.style.setProperty('--lv-border', color.border);
+  node.style.setProperty('--lv-text', color.text);
+  node.style.setProperty('--lv-dot', color.dot);
+  return node;
+}
+
+/** 목록 앞의 색 점: 정도가 없으면 작은 회색 점 (자리 색에는 반영하지 않는 참고) */
+function levelDot(severity) {
+  if (!severity) return el('span', { class: 'level-dot none', title: '자리 색에는 반영하지 않는 참고', 'aria-label': '참고' });
+  return paint(el('span', { class: 'level-dot', title: `살펴볼 정도 ${severity}/100 · ${severityWord(severity)}`, 'aria-label': `살펴볼 정도 ${severity}점` }), severity);
+}
+
+/** 자리표 아래 범례: 초록 → 노랑 → 빨강 색 띠와 요약, 선택한 자리가 왜 그 색인지 (인쇄에는 나오지 않아요) */
 function seatLegend(ev) {
-  const chip = (level) => el('span', { class: `seat-legend-item ${level}`, dataset: { level } }, [
-    el('span', { class: `seat-legend-swatch ${level}`, text: LEVEL_MARK[level] }),
-    el('b', { text: LEVEL_LABEL[level] }), ` ${ev.levels[level]}자리`,
-  ]);
-  const picked = selected && seats[selected] ? [...(ev.issues[selected] || [])].sort((p, q) => LEVEL_RANK[q.level] - LEVEL_RANK[p.level]) : null;
+  const bar = el('div', { class: 'seat-legend-bar', role: 'img', 'aria-label': '살펴볼 정도 색 띠: 0점 초록에서 50점 노랑을 거쳐 100점 빨강까지' });
+  bar.style.backgroundImage = `linear-gradient(to right, ${Array.from({ length: 21 }, (_, i) => severityColor(i * 5).bg).join(', ')})`;
+  const { flagged, clear, top, topSeat } = ev.summary;
+  const picked = selected && seats[selected] ? [...(ev.issues[selected] || [])].sort((p, q) => q.severity - p.severity) : null;
+  const pickedSeverity = picked ? seatSeverity(picked) : 0;
   return el('div', { class: 'seat-legend no-print', id: 'seat-legend' }, [
-    el('div', { class: 'seat-legend-row' }, [chip('bad'), chip('warn'), chip('ok')]),
-    el('p', { class: 'muted seat-legend-help', text: '빨강: 선생님이 떨어뜨리기로 정한 쌍이 가까이 · 안 좋은 사이가 짝꿍 · 관심 점수 높은(70점 이상) 안 좋은 사이가 앞뒤 · 👓 앞자리 필요(선생님 표시)인데 뒷줄. 노랑: 그 밖에 가까이 앉은 안 좋은 사이(대각선 · 통로 건너 · 점수 낮은 앞뒤) · AI가 살펴보라고 한 쌍 · 역할 자리 · 가까이 앉히기 · 몸 특징. 자리에 마우스를 올리거나 자리를 누르면 까닭이 보여요.' }),
-    picked ? el('div', { class: `seat-legend-picked ${seatLevel(picked)}`, id: 'seat-picked' }, [
-      el('b', { text: `${nameOf(seats[selected])} 자리` }),
+    el('div', { class: 'seat-legend-scale' }, [
+      bar,
+      el('div', { class: 'seat-legend-ticks' }, [el('span', { text: '0 · 괜찮아요' }), el('span', { text: '50 · 주의' }), el('span', { text: '100 · 바꿔 주세요' })]),
+    ]),
+    el('p', { class: 'seat-legend-summary', id: 'seat-legend-summary' }, [
+      el('b', { text: `살펴볼 자리 ${flagged}곳` }), ` · 괜찮은 자리 ${clear}곳`,
+      topSeat ? ` · 가장 진한 자리: ${nameOf(seats[topSeat])} (${top}점)` : '',
+    ]),
+    el('p', { class: 'muted seat-legend-help', text: '색이 초록에서 노랑, 빨강으로 갈수록 먼저 살펴볼 자리예요(자리 왼쪽 위 숫자가 그 정도, 0~100). 안 좋은 사이는 가까이 앉을수록(짝꿍 > 앞뒤 > 통로 건너 · 대각선), 관심 점수가 높을수록 빨강에 가까워져요. 선생님이 떨어뜨리기로 정한 쌍과 👓 앞자리 필요(선생님 표시)는 빨강 쪽, 역할 자리 · 가까이 앉히기 · 몸 특징 · AI만 살펴보라고 한 쌍은 노랑 언저리예요. 자리에 마우스를 올리거나 자리를 누르면 까닭이 보여요.' }),
+    picked ? paint(el('div', { class: 'seat-legend-picked', id: 'seat-picked', dataset: { severity: pickedSeverity } }, [
+      el('b', { text: `${nameOf(seats[selected])} 자리 · 살펴볼 정도 ${pickedSeverity}/100 (${severityWord(pickedSeverity)})` }),
       picked.length
-        ? el('ul', {}, picked.map((i) => el('li', {}, [el('span', { class: `level-dot ${i.level}`, 'aria-label': LEVEL_LABEL[i.level] }), i.text])))
+        ? el('ul', {}, picked.map((i) => el('li', {}, [levelDot(i.severity), `${i.text} `, el('span', { class: 'muted', text: `(${i.severity})` })])))
         : el('span', { class: 'muted', text: ' · 살펴볼 것이 없어요. 👍' }),
-    ]) : null,
+    ]), pickedSeverity) : null,
   ]);
 }
 
