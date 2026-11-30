@@ -381,6 +381,42 @@ kbd.token { font-family: monospace; font-size: 12px; background: var(--gray-100)
 .seat.has-level .seat-zone { left: 28px; }
 .seat.pinned .pin { background: var(--orange); }   /* 📌 고정한 자리: 테두리 색은 자리 색에 양보하고 핀 배지를 주황으로 */
 .seat-legend { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--gray-300); }
+/* 🔍 학생 찾기: 찾은 자리는 노란 테두리로 강조하고 나머지는 흐리게 */
+.seat-search { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.seat-search-icon { font-size: 16px; }
+.seat-search-input { flex: 1 1 220px; max-width: 320px; padding: 8px 12px; border-radius: 999px; border: 1.5px solid var(--gray-300); font-family: inherit; font-size: 15px; background: #fff; }
+.seat-search-input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-light); }
+.seat-search-result { font-size: 13.5px; }
+.seat-chart.searching .seat:not(.found) { opacity: .32; }
+.seat.found { outline: 3px solid #ffb300; outline-offset: 2px; box-shadow: 0 0 0 7px rgba(255, 179, 0, .28); z-index: 1; }
+.seat.found.selected { outline-color: var(--blue); }
+.chip.found { outline: 3px solid #ffb300; outline-offset: 1px; }
+/* 자리표 균형 점수 */
+.balance-card { border: 1.5px solid var(--gray-200); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; background: var(--gray-100); }
+.balance-card .label { font-size: 13px; color: var(--gray-700); }
+.balance-value { margin-top: 4px; display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+.balance-parts { margin-top: 6px; font-size: 13px; }
+.balance-badge { display: inline-block; padding: 1px 9px; border-radius: 999px; font-weight: 800; background: var(--lv-bg, var(--gray-200)); color: var(--lv-text, var(--text)); border: 1.5px solid var(--lv-border, var(--gray-300)); white-space: nowrap; }
+.balance-badge.big { font-size: 26px; padding: 2px 14px; }
+.seat-compare-table tr.balance-row th, .seat-compare-table tr.balance-row td { font-weight: 700; }
+/* 🤖 AI 진행 막대 (화면 아래 가운데) */
+.ai-progress { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 90; width: min(520px, calc(100vw - 24px)); background: #fff; border: 1.5px solid var(--node-border); border-radius: 16px; box-shadow: var(--shadow-float); padding: 12px 16px; }
+.ai-progress-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 15px; }
+.ai-progress-label { font-weight: 700; }
+.ai-progress-percent { font-size: 20px; color: var(--blue-dark); font-variant-numeric: tabular-nums; }
+.ai-progress-bar { height: 12px; border-radius: 999px; background: var(--gray-200); overflow: hidden; margin: 8px 0 6px; }
+.ai-progress-fill { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--blue), #9d8cff); transition: width .5s linear; }
+.ai-progress.done .ai-progress-fill { background: #2fa85a; transition: width .2s linear; }
+.ai-progress.done .ai-progress-percent { color: #1e6b32; }
+.ai-progress-foot { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; font-size: 12.5px; }
+/* 가운데 팝업 */
+.modal.dialog { max-width: 520px; }
+.modal.dialog h2 { margin: 0 0 10px; font-size: 20px; }
+.dialog-body p { margin: 8px 0; }
+.dialog-body ul { margin: 6px 0; padding-left: 18px; font-size: 13.5px; }
+.dialog-actions { margin-top: 14px; justify-content: flex-end; }
+.ai-done-score { font-size: 16px; }
+.ai-done-notes { font-size: 14px; background: var(--gray-100); border-radius: 10px; padding: 8px 10px; }
 .seat-legend-scale { max-width: 460px; margin: 0 auto; }
 .seat-legend-bar { height: 14px; border-radius: 999px; border: 1px solid var(--gray-300); }
 .seat-legend-ticks { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--gray-700); margin-top: 4px; }
@@ -432,7 +468,7 @@ kbd.token { font-family: monospace; font-size: 12px; background: var(--gray-100)
 /* 인쇄: 학생에게 나눠 주는 자리표라서 선생님이 표시한 색(갈등 빨강 · 바람 자리 파랑/주황 · 역할 초록 · 고정 주황 · 선택 테두리)과
    교사용 표시(👓❄️🔥📏🌱📝 · 🌀 · 🎒)를 모두 빼고 회색 네모에 이름만 찍어요. 화면 색은 그대로예요 */
 @media print {
-  .seat-chart .seat { background: #efefef !important; border: 1.5px solid #9a9a9a !important; color: #111 !important; box-shadow: none !important; outline: none !important; transition: none !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .seat-chart .seat { opacity: 1 !important; background: #efefef !important; border: 1.5px solid #9a9a9a !important; color: #111 !important; box-shadow: none !important; outline: none !important; transition: none !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .seat-chart .seat.empty { background: #fff !important; border-style: dashed !important; color: #888 !important; }
   .seat-chart .seat .seat-marks, .seat-chart .seat .seat-zone, .seat-chart .seat .seat-role, .seat-chart .seat .seat-level { display: none !important; }
   /* 교탁: 인쇄 창에서 '배경 그래픽'을 꺼도 사라지지 않도록 테두리 있는 회색 상자 + 검정 글자 */

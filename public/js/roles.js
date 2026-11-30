@@ -1,5 +1,6 @@
 // 선생님 1인 1역 페이지: 역할 목록 · 지난달 현황 · 지원 현황 · 자동 배정/수정/확정 · 내보내기
 import { api, el, toast, setChildren, fmtDate, copyText, setupPageNav } from './common.js';
+import { startAiProgress } from './ai-progress.js';
 import { renderRoleBalance } from './role-balance.js';
 import { josa, withJosa } from './josa.js';
 
@@ -802,6 +803,7 @@ async function runAssign(method, seed) {
   if (!state.roleAssignment?.published && ui.board.dirty && !confirm('수정 중인 배정이 있어요. 자동 배정 결과로 바꿀까요?')) return;
   ui.board.busy = method;
   renderAll();
+  const progress = method === 'ai' ? startAiProgress({ kind: 'roles', label: 'AI가 1인 1역을 배정하고 있어요', fallbackMs: 50000 }) : null;
   try {
     const next = await api(`${base}/roles/assign`, { method: 'POST', body: { method, roundId: state.round.id, seed, balancePreference: method === 'rules' && ui.balance.preference, semester: ui.balance.semester || undefined } });
     ui.board.seed = seed;
@@ -809,10 +811,12 @@ async function runAssign(method, seed) {
     ui.board.selected = null;
     ui.board.explain = new Set();
     ui.board.busy = null;
+    progress?.done({ ok: true });
     await applyState(next);
     toast(method === 'ai' ? 'AI 배정 초안을 만들었어요. 확인하고 고친 뒤 확정해 주세요.' : '규칙 배정 초안을 만들었어요. 마음에 안 들면 "다시 섞기"를 눌러 보세요.', 3500);
   } catch (err) {
     ui.board.busy = null;
+    progress?.done({ ok: false });
     renderAll();
     toast(err.message, 5000);
   }

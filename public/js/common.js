@@ -60,6 +60,39 @@ export function toast(message, ms = 2200) {
   toastTimer = setTimeout(() => node.classList.remove('show'), ms);
 }
 
+/**
+ * 가운데 뜨는 팝업. 버튼을 누르거나 바깥·Esc 를 누르면 닫혀요.
+ * @param {object} opts
+ * @param {string} opts.title
+ * @param {Array<Node|string>|Node|string} [opts.body]
+ * @param {Array<{ label: string, primary?: boolean, id?: string, onClick?: () => void }>} [opts.actions] 없으면 "닫기" 하나
+ * @returns {{ node: HTMLElement, close: () => void }}
+ */
+export function showDialog({ title, body = [], actions = [], id = 'app-dialog' } = {}) {
+  document.getElementById(id)?.remove();
+  const previous = document.activeElement;
+  const close = () => {
+    backdrop.remove();
+    document.removeEventListener('keydown', onKey);
+    if (previous && typeof previous.focus === 'function' && document.contains(previous)) previous.focus();
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const buttons = (actions.length ? actions : [{ label: '닫기', primary: true }]).map((action) => el('button', {
+    type: 'button', class: `btn ${action.primary ? 'primary' : ''}`, id: action.id || null, text: action.label,
+    onClick: () => { close(); action.onClick?.(); },
+  }));
+  const dialog = el('div', { class: 'modal dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': `${id}-title` }, [
+    el('h2', { id: `${id}-title`, text: title }),
+    el('div', { class: 'dialog-body' }, body),
+    el('div', { class: 'btn-row dialog-actions' }, buttons),
+  ]);
+  const backdrop = el('div', { class: 'modal-backdrop no-print', id, onClick: (e) => { if (e.target === backdrop) close(); } }, [dialog]);
+  document.body.append(backdrop);
+  document.addEventListener('keydown', onKey);
+  (buttons.find((b) => b.classList.contains('primary')) || buttons[0])?.focus();
+  return { node: backdrop, close };
+}
+
 export function fmtDate(iso) {
   if (!iso) return '';
   const d = new Date(iso);

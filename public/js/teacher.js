@@ -1,4 +1,6 @@
 import { api, el, toast, copyText, copyRich, fmtDate, savedRooms, setChildren, helpTip, TYPE_LABEL, TYPE_ICON, monthLabelOf } from './common.js';
+import { startAiProgress } from './ai-progress.js';
+import { matchName } from './name-search.js';
 import { RelationGraph, GRAPH_MOTION_KEY, GROUP_COLORS } from './graph.js';
 import { withJosa } from './josa.js';
 
@@ -18,6 +20,7 @@ let ui = {
   openPairs: new Set(),   // 갈등 분석에서 '이유 보기'를 펼친 쌍 (`a|b`)
   folds: new Set(),       // 펼쳐 둔 접이식 영역 이름 (history-trend, retention …)
   openRows: new Set(),    // 학생 목록에서 관리 버튼을 펼친 학생
+  studentSearch: '',      // 학생 목록 검색어
   roundMenu: false,       // 회차 '⋯' 메뉴 열림
   groupColors: loadGroupColors(),   // 관계도에 친한 무리 색 입히기 (이 브라우저에 기억)
   activeSection: 'summary-card',
@@ -1115,9 +1118,11 @@ async function runAiAnalysis() {
   if (ui.aiRunning) return;
   ui.aiRunning = true;
   renderAiPanel();
+  const progress = startAiProgress({ kind: 'analysis', label: 'AI가 학급 관계를 분석하고 있어요', fallbackMs: 75000 });
   try {
     const next = await api(`${base}/ai/analyze`, { method: 'POST', body: { roundId: state.round.id } });
     ui.aiRunning = false;
+    progress.done({ ok: true });
     if (next && next.room && ui.roundId !== next.round.id) {
       // 기다리는 동안 다른 회차로 옮겨 갔으면 보고 있는 회차를 그대로 두고 조용히 새로 받습니다
       toast(`${next.round.name} 분석을 마쳤어요.`);
@@ -1129,6 +1134,7 @@ async function runAiAnalysis() {
     toast('AI 분석을 마쳤어요.');
   } catch (err) {
     ui.aiRunning = false;
+    progress.done({ ok: false });
     toast(err.message, 5000);
     renderAiPanel();
   }
@@ -1389,6 +1395,7 @@ function statusIcons(sid) {
 function renderStudents() {
   const card = document.getElementById('students-card');
   const { students, stats, room } = state;
+  const searchHadFocus = document.activeElement?.id === 'student-search';   // 다시 그려도 입력이 끊기지 않게
   const num = (v) => el('td', { class: `num ${v ? '' : 'zero'}`, text: v });
   const rows = students.map((s) => {
     const st = stats[s.id];
@@ -1425,6 +1432,28 @@ function renderStudents() {
       ])]),
     ]);
   });
+  // 🔍 학생 찾기: 이름이나 초성을 적으면 맞는 학생만 남겨요. Enter 는 첫 번째 학생을 관계도에서 보여 줘요
+  const searchInput = el('input', { type: 'search', id: 'student-search', class: 'seat-search-input', value: ui.studentSearch || '', autocomplete: 'off', spellcheck: 'false',
+    placeholder: '학생 찾기 (이름 또는 초성 · 예: 하늘, ㄱㅎㄴ)', 'aria-label': '학생 찾기 (이름 또는 초성)' });
+  const searchInfo = el('span', { class: 'seat-search-result muted', id: 'student-search-result', 'aria-live': 'polite' });
+  const matched = () => students.filter((s) => matchName(s.name, ui.studentSearch || ''));
+  const applyStudentSearch = () => {
+    const query = (ui.studentSearch || '').trim();
+    const ids = new Set(matched().map((s) => s.id));
+    rows.forEach((tr) => { tr.hidden = Boolean(query) && !ids.has(tr.dataset.student); });
+    searchInfo.textContent = !query ? '' : ids.size ? `${ids.size}명 · Enter 로 관계도에서 보기` : '찾는 학생이 없어요';
+  };
+  searchInput.addEventListener('input', () => { ui.studentSearch = searchInput.value; applyStudentSearch(); });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && ui.studentSearch) { e.preventDefault(); ui.studentSearch = ''; searchInput.value = ''; applyStudentSearch(); }
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const first = matched()[0];
+    if (!first) return toast((ui.studentSearch || '').trim() ? '찾는 학생이 없어요.' : '찾을 학생 이름을 적어 주세요.');
+    setHighlight([first.id], first.id);
+    scrollToGraph();
+  });
+  applyStudentSearch();
   const addInput = el('input', { type: 'text', placeholder: '추가할 학생 이름 (쉼표로 여러 명)', maxlength: 200 });
   const minGoodInput = el('input', { type: 'number', min: 0, max: 10, value: room.minGood, style: { width: '70px' } });
   const minBadInput = el('input', { type: 'number', min: 0, max: 10, value: room.minBad, style: { width: '70px' } });
@@ -1442,6 +1471,7 @@ function renderStudents() {
       el('b', { text: '학생별로 "특정 학생에게 게시"하거나 비공개 댓글' }),
       '로 한 줄씩 보내 주세요. 복사한 목록은 선생님이 나눠 보낼 때 쓰기 좋아요.',
     ]),
+    el('div', { class: 'seat-search no-print', id: 'student-search-bar' }, [el('span', { class: 'seat-search-icon', 'aria-hidden': 'true', text: '🔍' }), searchInput, searchInfo]),
     el('div', { class: 'students-wrap' }, [el('table', { class: 'table students-table' }, [
       el('thead', {}, [
         el('tr', {}, [
@@ -1482,6 +1512,7 @@ function renderStudents() {
       ]),
     ]),
   );
+  if (searchHadFocus) { searchInput.focus(); const end = searchInput.value.length; try { searchInput.setSelectionRange(end, end); } catch { /* search 칸에서 커서를 옮길 수 없는 브라우저 */ } }
 }
 
 // ---------- 메모·규칙 (자리 배정 페이지에서 적은 교사 메모) ----------

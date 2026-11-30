@@ -1,10 +1,12 @@
-import { api, el, toast, setChildren, setupPageNav, fmtDate, TYPE_ICON } from './common.js';
+import { api, el, toast, setChildren, setupPageNav, fmtDate, TYPE_ICON, showDialog } from './common.js';
 import { parseTeacherNotes } from './notes-parser.js';
 import { withJosa } from './josa.js';
 import { seatingMetrics, repairSeatAssignment, sameSeatConfig } from './seating-compare.js';
 import { deskmatePairs } from './seat-geometry.js';
 import { buildPastPenalty, makeCostModel } from './seat-cost.js';
-import { pairSeverity, frontSeverity, sightSeverity, seatSeverity, severityWord, severityColor, summarize, SEVERITY } from './seat-level.js';
+import { pairSeverity, frontSeverity, sightSeverity, seatSeverity, severityWord, severityColor, summarize, SEVERITY, repeatSeverity, topKind, balanceScore } from './seat-level.js';
+import { searchStudents } from './name-search.js';
+import { startAiProgress } from './ai-progress.js';
 
 const adminToken = decodeURIComponent(location.pathname.split('/')[2] || '');
 const base = `/api/teacher/${encodeURIComponent(adminToken)}`;
@@ -42,8 +44,13 @@ let aiSeating = null;            // 서버에 저장된 마지막 AI 자리 배�
 let aiBusy = false;              // AI 자리 배정 요청 중
 let saving = false;
 let skipUnload = false;
-let candidatePlans = [];         // 이 브라우저에서만 비교하는 후보안 (저장 전)
+let candidatePlans = [];         // 비교하는 후보안 (저장 전). 이 브라우저에 임시 저장돼서 나갔다 와도 남아 있어요
 let candidateSequence = 0;
+const MAX_CANDIDATES = 6;
+let draftReady = false;          // 임시 저장분을 한 번 읽은 뒤부터만 덮어써요 (처음 그릴 때 빈 값으로 지우지 않게)
+let draftPersisted = true;       // 마지막 임시 저장이 성공했는지 (실패하면 나갈 때 한 번 물어봐요)
+let draftNotice = null;          // 되살린 내용을 알리는 안내 { text }
+let searchText = '';             // 학생 찾기 검색어
 let compareKey = 'editing';
 let saveLabel = '';
 let appliedSource = 'manual';
@@ -163,7 +170,7 @@ function refreshAiWeights() {
 }
 function rememberCandidate(plan, label, source = 'manual') {
   const item = { id: `candidate-${++candidateSequence}`, label, source, plan: structuredClone(plan) };
-  candidatePlans = [item, ...candidatePlans].slice(0, 4);
+  candidatePlans = [item, ...candidatePlans].slice(0, MAX_CANDIDATES);
   compareKey = item.id;
   return item;
 }
@@ -183,6 +190,13 @@ function loadPlan(plan) {
   climate = ['cool', 'warm'].includes(next.climate) ? next.climate : 'off';
   roleSeats = Object.fromEntries(Object.entries(next.roleSeats || {}).filter(([seatId, roleId]) => valid.has(seatId) && roleOf(roleId)));
   selected = null; zoneMode = false; roleMode = false;
+}
+/** 후보 · 저장안 · 이력을 편집안으로 열어요 (편집 중이던 안은 후보로 남겨 둬요) */
+function applyToEditing(choice) {
+  if (dirty) rememberCandidate(currentPlan(), '적용 전 편집안');
+  loadPlan(choice.plan);
+  appliedSource = choice.source || 'manual'; sourceHistoryId = choice.historyId || null;
+  dirty = true; compareKey = 'editing'; render();
 }
 function selectedComparison() {
   if (compareKey === 'saved' && data.seating) return { label: '현재 저장안', plan: data.seating, source: 'restore', historyId: data.seating.versionId };
@@ -214,6 +228,9 @@ function comparisonPanel() {
   const context = { students: data.students, relations: data.relations, rules, notes, roleAssignment: data.roleAssignment?.assignments || {}, baseline: data.seating };
   const plans = [data.seating, currentPlan(), choice.plan];
   const metrics = plans.map((plan) => seatingMetrics(plan, context));
+  const balances = plans.map((plan) => evaluatePlan(plan)?.balance || null);
+  const pickedCandidate = candidatePlans.find((item) => item.id === compareKey) || null;
+  const scoreText = (plan) => { const b = evaluatePlan(plan)?.balance; return b ? ` · ${b.score}점` : ''; };
   const rows = [
     ['저장안 대비 자리 변경', 'moved', '명'], ['안 좋은 사이 응답 인접', 'badAdjacent', '쌍'],
     ['분리·가까이 규칙 위반', 'ruleViolations', '건'], ['앞자리 지정 미충족', 'frontViolations', '명'],
@@ -222,7 +239,7 @@ function comparisonPanel() {
   const selector = el('select', { id: 'seat-comparison-select', 'aria-label': '미리 볼 후보 또는 저장 이력' }, [
     el('option', { value: 'editing', text: '편집 중인 안' }),
     data.seating ? el('option', { value: 'saved', text: '현재 저장안으로 되돌리기' }) : null,
-    ...candidatePlans.map((item) => el('option', { value: item.id, text: `후보 · ${item.label}` })),
+    ...candidatePlans.map((item) => el('option', { value: item.id, text: `후보 · ${item.label}${scoreText(item.plan)}` })),
     ...(data.seatingHistory || []).filter((entry) => entry.id !== data.seating?.versionId).map((entry) => el('option', {
       value: `history-${entry.id}`, text: `저장 이력 · ${entry.label || '자리표'} · ${fmtDate(entry.savedAt)}`,
     })),
@@ -233,23 +250,34 @@ function comparisonPanel() {
   label.addEventListener('input', () => { saveLabel = label.value; });
   return el('section', { class: 'card seating-comparison no-print', id: 'seating-comparison' }, [
     el('div', { class: 'card-title' }, [el('h2', { text: '후보 비교 · 저장 이력' }), el('span', { class: 'muted', text: `${data.round.name} · 최근 ${data.seatingHistory?.length || 0}/10개 저장안` })]),
-    el('p', { class: 'muted', text: '후보와 이력을 먼저 비교하고 편집안에 적용하세요. 저장하기를 눌러야 이 회차 자리표가 바뀌어요. 후보는 현재 화면에만 남고, 저장 이력은 서버에 보관돼요.' }),
+    el('p', { class: 'muted', text: `후보와 이력을 먼저 비교하고 편집안에 적용하세요. 저장하기를 눌러야 이 회차 자리표가 바뀌어요. 후보(최대 ${MAX_CANDIDATES}개)와 저장하지 않은 편집안은 이 브라우저에 임시 저장돼서 다른 페이지에 다녀오거나 창을 닫았다 열어도 14일 동안 남아 있어요(다른 기기에서는 보이지 않아요). 저장 이력은 서버에 보관돼요.` }),
+    draftNotice ? el('div', { class: 'alert info', id: 'seat-draft-notice', style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } }, [
+      el('span', { style: { flex: 1 }, text: draftNotice.text }),
+      el('button', { type: 'button', class: 'btn small', text: '확인', onClick: () => { draftNotice = null; render(); } }),
+    ]) : null,
+    !draftPersisted ? el('div', { class: 'alert warn', id: 'seat-draft-failed', text: '이 브라우저에 임시 저장하지 못했어요(저장 공간이 꽉 찼거나 사생활 보호 창일 수 있어요). 페이지를 나가면 후보가 사라지니, 마음에 드는 안은 편집안에 적용하고 저장해 주세요.' }) : null,
     el('div', { class: 'btn-row' }, [selector,
       el('button', { type: 'button', class: 'btn small', text: '편집안을 후보로 보관', onClick: () => { rememberCandidate(currentPlan(), `편집안 ${candidateSequence + 1}`); render(); } }),
       el('button', { type: 'button', class: 'btn small primary', id: 'apply-seat-preview', text: '미리 본 안을 편집안에 적용', disabled: compareKey === 'editing' ? true : null, onClick: () => {
-        const selectedPlan = selectedComparison();
-        if (dirty) rememberCandidate(currentPlan(), '적용 전 편집안');
-        loadPlan(selectedPlan.plan);
-        appliedSource = selectedPlan.source || 'manual'; sourceHistoryId = selectedPlan.historyId || null;
-        dirty = true; compareKey = 'editing'; render();
+        applyToEditing(selectedComparison());
         toast('편집안에 적용했어요. 확인한 뒤 저장하기를 눌러 주세요.');
       } }),
+      pickedCandidate ? el('button', { type: 'button', class: 'btn small', id: 'remove-seat-candidate', text: '이 후보 지우기', onClick: () => {
+        candidatePlans = candidatePlans.filter((item) => item.id !== pickedCandidate.id); compareKey = 'editing'; render();
+      } }) : null,
+      candidatePlans.length ? el('button', { type: 'button', class: 'btn small', id: 'clear-seat-candidates', text: `후보 모두 비우기 (${candidatePlans.length})`, onClick: () => {
+        if (!confirm(`임시 저장된 후보 ${candidatePlans.length}개를 모두 지울까요? 저장 이력과 편집 중인 안은 그대로예요.`)) return;
+        candidatePlans = []; compareKey = 'editing'; render();
+      } }) : null,
     ]),
     el('div', { class: 'seat-compare-table-wrap' }, [el('table', { class: 'seat-compare-table' }, [
       el('thead', {}, [el('tr', {}, ['비교 항목', '현재 저장안', '편집 중인 안', '선택한 미리보기'].map((text) => el('th', { scope: 'col', text })))]),
-      el('tbody', {}, rows.map(([title, key, suffix]) => el('tr', {}, [el('th', { scope: 'row', text: title }), ...metrics.map((metric) => el('td', { text: metric?.[key] == null ? '—' : `${metric[key]}${suffix}` }))]))),
+      el('tbody', {}, [
+        el('tr', { class: 'balance-row', id: 'balance-row' }, [el('th', { scope: 'row', text: '균형 점수 (높을수록 좋아요)' }), ...balances.map((b) => el('td', {}, [balanceBadge(b)]))]),
+        ...rows.map(([title, key, suffix]) => el('tr', {}, [el('th', { scope: 'row', text: title }), ...metrics.map((metric) => el('td', { text: metric?.[key] == null ? '—' : `${metric[key]}${suffix}` }))])),
+      ]),
     ])]),
-    el('p', { class: 'muted seat-metric-help', text: '세 안 모두 지금 보는 회차의 응답과 현재 메모·규칙으로 다시 계산해요. 인접은 짝꿍·앞뒤·대각선·통로 건너 자리예요. 자리 변경에는 신규 배정·미배정 전환도 포함해요. 지표만으로 더 좋은 안이라고 단정하지 않아요.' }),
+    el('p', { class: 'muted seat-metric-help', text: '균형 점수는 자리마다의 살펴볼 정도(자리 색)를 한 점수로 모은 값이에요: 모든 자리가 초록이면 100점, 진한 자리가 많을수록 내려가요. 세 안 모두 지금 보는 회차의 응답과 현재 메모·규칙으로 다시 계산해요. 인접은 짝꿍·앞뒤·대각선·통로 건너 자리예요. 자리 변경에는 신규 배정·미배정 전환도 포함해요. 지표만으로 더 좋은 안이라고 단정하지 않아요.' }),
     metrics[2]?.layoutChanged ? el('div', { class: 'alert info', text: '미리보기는 저장안과 교실 배치가 달라요. 자리 변경 수는 자리 번호 기준이므로 아래 배치도도 함께 확인하세요.' }) : null,
     el('div', { class: 'seat-preview-pair' }, [planPreview(data.seating, '현재 저장안'), planPreview(choice.plan, `미리보기 · ${choice.label}`)]),
     el('div', { class: 'seat-save-label' }, [el('label', { for: 'seat-save-label', text: '다음 저장 이력 이름 (선택)' }), label]),
@@ -386,8 +414,8 @@ function evaluate() {
   const infos = [];        // 참고 사항 { text, severity } (severity 가 없으면 자리 색에는 반영하지 않는 참고)
   let goodPairs = 0;
   const issues = {};       // 자리별 까닭 { seatId: [{ severity, text }] } → 자리 색(초록 → 노랑 → 빨강)과 자리 설명에 써요
-  const flag = (seatId, severity, text) => { if (seatId) (issues[seatId] ||= []).push({ severity, text }); };
-  const note = (text, severity, seatIds = []) => { infos.push({ text, severity: severity || null }); if (severity) for (const seatId of seatIds) flag(seatId, severity, text); };
+  const flag = (seatId, severity, text, kind = 'relation') => { if (seatId) (issues[seatId] ||= []).push({ severity, text, kind }); };
+  const note = (text, severity, seatIds = [], kind = 'body') => { infos.push({ text, severity: severity || null }); if (severity) for (const seatId of seatIds) flag(seatId, severity, text, kind); };
   const seatOf = {};
   for (const [seatId, sid] of Object.entries(seats)) seatOf[sid] = seatId;
   // 가까이 앉은 한 쌍을 살펴볼 관계로 올리고, 두 자리에 까닭을 적어요
@@ -398,8 +426,9 @@ function evaluate() {
     const why = w.teacher ? `선생님이 떨어뜨리기로 정한 사이${w.note ? ` (${w.note})` : ''}`
       : w.aiOnly ? `AI가 살펴보라고 한 사이 (AI ${w.aiP}점)`
         : `${w.ab === 'bad' && w.ba === 'bad' ? '서로 안 좋은 사이' : `${withJosa(nameOf(w.ab === 'bad' ? w.a : w.b), '이')} 안 좋은 사이로 표시`}${score ? ` (관심 점수 ${score}점)` : ''}`;
-    flag(x, w.severity, `${withJosa(nameOf(w.b), '와')} ${w.label} · ${why}`);
-    flag(y, w.severity, `${withJosa(nameOf(w.a), '와')} ${w.label} · ${why}`);
+    const kind = w.teacher ? 'rule' : 'relation';
+    flag(x, w.severity, `${withJosa(nameOf(w.b), '와')} ${w.label} · ${why}`, kind);
+    flag(y, w.severity, `${withJosa(nameOf(w.a), '와')} ${w.label} · ${why}`, kind);
     warnings.push(w);
   };
 
@@ -439,14 +468,14 @@ function evaluate() {
     if (unmet <= 0) continue;
     for (const seatId of open.slice(0, unmet)) {
       const sid = seats[seatId];
-      if (sid) note(`${seatLabel(seatId)}: ${name} 자리인데 담당이 아닌 ${withJosa(nameOf(sid), '이')} 앉아 있어요.`, SEVERITY.ROLE_SEAT, [seatId]);
+      if (sid) note(`${seatLabel(seatId)}: ${name} 자리인데 담당이 아닌 ${withJosa(nameOf(sid), '이')} 앉아 있어요.`, SEVERITY.ROLE_SEAT, [seatId], 'role');
     }
     for (const sid of holders) {
       if (unmet <= 0) break;
       const seatId = seatOf[sid];
       if (!seatId || seatIds.includes(seatId)) continue;
       unmet--;
-      note(`${nameOf(sid)}: ${name} 담당인데 역할 자리가 아닌 ${seatLabel(seatId)}에 앉아 있어요.`, SEVERITY.ROLE_SEAT, [seatId]);
+      note(`${nameOf(sid)}: ${name} 담당인데 역할 자리가 아닌 ${seatLabel(seatId)}에 앉아 있어요.`, SEVERITY.ROLE_SEAT, [seatId], 'role');
     }
   }
 
@@ -456,13 +485,13 @@ function evaluate() {
     if (r.type !== 'together') continue;
     const sa = seatOf[r.a];
     const sb = seatOf[r.b];
-    if (sa && sb && !adjacent.has(pairKey(sa, sb))) note(`${nameOf(r.a)} · ${nameOf(r.b)}: 가까이 앉히기로 지정했지만 떨어져 있어요.`, SEVERITY.TOGETHER_APART, [sa, sb]);
+    if (sa && sb && !adjacent.has(pairKey(sa, sb))) note(`${nameOf(r.a)} · ${nameOf(r.b)}: 가까이 앉히기로 지정했지만 떨어져 있어요.`, SEVERITY.TOGETHER_APART, [sa, sb], 'rule');
   }
   // 앞자리 필요(선생님 지정) 학생이 뒤에 앉음 → 선생님이 직접 정한 것이라 빨강 쪽 (뒤로 갈수록 진하게)
   for (const [sid, n] of Object.entries(notes)) {
     if (!n.front) continue;
     const seatId = seatOf[sid];
-    if (seatId && rowOf(seatId) >= FRONT_ROWS) note(`${nameOf(sid)}: 앞자리가 필요한데 ${rowOf(seatId) + 1}번째 줄이에요.`, frontSeverity(rowOf(seatId)), [seatId]);
+    if (seatId && rowOf(seatId) >= FRONT_ROWS) note(`${nameOf(sid)}: 앞자리가 필요한데 ${rowOf(seatId) + 1}번째 줄이에요.`, frontSeverity(rowOf(seatId)), [seatId], 'front');
   }
   // 학생이 고른 몸 특징과 맞지 않는 자리 → 노랑 언저리. 다양한 짝이 지난 자리표를 보고 있을 때는 의도된 결과일 수 있어 참고로만 적어요(자리 색 없음)
   const soft = usePast();
@@ -475,23 +504,137 @@ function evaluate() {
     if (feel === 'cool' && body.cold === 'yes') note(`${nameOf(sid)}: 추위를 잘 타는데 냉방 바람 자리예요.${tail}`, bodySeverity(SEVERITY.ZONE_MISMATCH), [seatId]);
     if (feel === 'warm' && body.heat === 'yes') note(`${nameOf(sid)}: 더위를 잘 타는데 난방 바람 자리예요.${tail}`, bodySeverity(SEVERITY.ZONE_MISMATCH), [seatId]);
   }
-  // 지난 회차 자리표(최근 PAST_FOR_EVAL 개)와 같은 짝꿍
+  // 지난 회차 자리표(최근 PAST_FOR_EVAL 개)와 같은 짝꿍 → 연한 색으로 조금 반영 (가장 최근 자리표일수록 더)
   let repeatCount = 0;
   if (options.variety !== 'off' && pastList.length) {
     const now = new Set(deskmatePairs(layout, seats).map(([a, b]) => pairKey(a, b)));
     const seen = new Set();
-    for (const arr of [...pastList.slice(0, PAST_FOR_EVAL)].reverse()) {
+    pastList.slice(0, PAST_FOR_EVAL).forEach((arr, index) => {
       for (const [a, b] of deskmatePairs(arr.layout, arr.seats)) {
         const key = pairKey(a, b);
         if (!now.has(key) || seen.has(key)) continue;
         seen.add(key);
-        note(`지난 자리표(${pastRoundLabel(arr)})와 같은 짝꿍: ${nameOf(a)} · ${nameOf(b)}`);
+        note(`지난 자리표(${pastRoundLabel(arr)})와 같은 짝꿍: ${nameOf(a)} · ${nameOf(b)}`, repeatSeverity(index), [seatOf[a], seatOf[b]], 'repeat');
       }
-    }
+    });
     repeatCount = seen.size;
   }
-  const summary = summarize(issues, Object.keys(seats).filter((seatId) => seats[seatId]));
-  return { warnings, infos, goodPairs, issues, summary, repeatCount };
+  const occupied = Object.keys(seats).filter((seatId) => seats[seatId]);
+  const summary = summarize(issues, occupied);
+  // 자리표 균형 점수: 자리마다의 살펴볼 정도를 한 점수로 (아무도 앉지 않았으면 없음)
+  const unseated = data.students.filter((s) => !seatOf[s.id]).length;
+  const balance = occupied.length ? balanceScore(occupied.map((seatId) => ({ severity: seatSeverity(issues[seatId]), kind: topKind(issues[seatId]) })), { unseated }) : null;
+  return { warnings, infos, goodPairs, issues, summary, repeatCount, balance };
+}
+
+/** 저장해 둔 안(후보 · 저장안 · 임시 저장분)을 지금 명단과 맞는 모양으로 다듬어요. 배치가 이상하면 null */
+function sanitizePlan(plan) {
+  const blocks = Array.isArray(plan?.layout?.blocks) ? plan.layout.blocks.map((b) => ({ cols: Number.parseInt(b?.cols, 10), rows: Number.parseInt(b?.rows, 10) })) : [];
+  if (!blocks.length || blocks.length > 6 || blocks.some((b) => !(b.cols >= 1 && b.cols <= 4 && b.rows >= 1 && b.rows <= 10))) return null;
+  const valid = new Set();
+  blocks.forEach((b, bi) => { for (let r = 0; r < b.rows; r++) for (let c = 0; c < b.cols; c++) valid.add(`b${bi}-r${r}-c${c}`); });
+  const known = new Set(data.students.map((st) => st.id));
+  const used = new Set();
+  const cleanSeats = {};
+  for (const [seatId, sid] of Object.entries(plan.seats || {})) if (valid.has(seatId) && known.has(sid) && !used.has(sid)) { cleanSeats[seatId] = sid; used.add(sid); }
+  return {
+    layout: { blocks },
+    seats: cleanSeats,
+    pinned: [...new Set((Array.isArray(plan.pinned) ? plan.pinned : []).filter((seatId) => valid.has(seatId) && cleanSeats[seatId]))],
+    options: { friends: ['near', 'any', 'apart'].includes(plan.options?.friends) ? plan.options.friends : 'any', variety: plan.options?.variety === 'off' ? 'off' : 'on' },
+    zones: Object.fromEntries(Object.entries(plan.zones || {}).filter(([seatId, zone]) => valid.has(seatId) && zone === 'ac')),
+    climate: ['cool', 'warm'].includes(plan.climate) ? plan.climate : 'off',
+    roleSeats: Object.fromEntries(Object.entries(plan.roleSeats || {}).filter(([seatId, roleId]) => valid.has(seatId) && roleOf(roleId))),
+  };
+}
+
+/** 다른 안(후보 · 저장안)을 지금 화면의 응답 · 메모 · 규칙으로 평가해요. 화면 상태를 잠깐 그 안으로 바꿨다가 되돌립니다. */
+function evaluatePlan(plan) {
+  const clean = sanitizePlan(plan);
+  if (!clean) return null;
+  const keep = { layout, seats, zones, climate, roleSeats, options };
+  try {
+    ({ layout, seats, zones, climate, roleSeats, options } = clean);
+    return evaluate();
+  } finally {
+    ({ layout, seats, zones, climate, roleSeats, options } = keep);
+  }
+}
+
+/** 균형 점수 배지: 점수에 맞는 색(100점 초록 → 0점 빨강) */
+function balanceBadge(balance, { big = false } = {}) {
+  if (!balance) return el('span', { class: 'muted', text: '—' });
+  return paint(el('span', { class: `balance-badge${big ? ' big' : ''}`, dataset: { score: balance.score }, title: balanceTitle(balance), text: `${balance.score}점` }), 100 - balance.score);
+}
+const balanceParts = (balance) => (balance?.parts?.length ? balance.parts.map((part) => `${part.label} −${part.points}`).join(' · ') : '');
+const balanceTitle = (balance) => (balance.parts.length ? `100점에서 ${balance.penalty}점 깎임 (${balanceParts(balance)})` : '살펴볼 자리가 없어요');
+
+// ---------- 후보 임시 저장 (이 브라우저) ----------
+const DRAFT_PREFIX = 'relmap.seatDraft.';
+const DRAFT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const draftKey = () => `${DRAFT_PREFIX}${adminToken}.${data.round.id}`;
+/** 저장안과 견줄 때 쓰는 알맹이만 (버전 · 시각 같은 덧붙은 값은 빼고) */
+const planCore = (plan) => { const clean = plan ? sanitizePlan(plan) : null; return clean ? { ...clean, pinned: [...clean.pinned].sort() } : null; };
+const editingChanged = () => !sameSeatConfig(planCore(currentPlan()), planCore(data.seating));
+
+/** 후보와 저장하지 않은 편집안을 브라우저에 적어 둬요 (화면을 그릴 때마다). 남길 것이 없으면 지웁니다. */
+function persistDraft() {
+  if (!draftReady || !data) return;
+  try {
+    const editing = dirty && editingChanged() ? { plan: currentPlan(), baseVersionId: data.seating?.versionId ?? null, appliedSource, sourceHistoryId, saveLabel } : null;
+    if (!candidatePlans.length && !editing) localStorage.removeItem(draftKey());
+    else localStorage.setItem(draftKey(), JSON.stringify({ v: 1, savedAt: Date.now(), candidateSequence, candidates: candidatePlans, editing }));
+    draftPersisted = true;
+  } catch { draftPersisted = false; }
+}
+
+/** 오래된(14일 지난) 임시 저장분을 치워요 — 다른 회차 · 예전 선생님 링크의 것도 함께 */
+function pruneDrafts() {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(DRAFT_PREFIX)) continue;
+      let savedAt = 0;
+      try { savedAt = Number(JSON.parse(localStorage.getItem(key))?.savedAt) || 0; } catch { /* 읽을 수 없는 값은 지워요 */ }
+      if (Date.now() - savedAt > DRAFT_TTL_MS) localStorage.removeItem(key);
+    }
+  } catch { /* 저장소를 쓸 수 없으면 그냥 넘어가요 */ }
+}
+
+/** 임시 저장분을 되살려요: 후보는 지금 명단에 맞게 다듬고, 편집안은 저장안이 그대로일 때만 편집 화면에 올려요 */
+function restoreDraft() {
+  pruneDrafts();
+  let draft = null;
+  try { draft = JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch { draft = null; }
+  draftReady = true;
+  if (!draft || draft.v !== 1) return;
+  const restored = [];
+  for (const item of Array.isArray(draft.candidates) ? draft.candidates.slice(0, MAX_CANDIDATES) : []) {
+    const plan = sanitizePlan(item?.plan);
+    if (!plan || typeof item.label !== 'string') continue;
+    // 되살린 후보의 id 는 r 을 붙여 새로 만드는 후보(candidate-숫자)와 겹치지 않게 해요
+    restored.push({ id: `candidate-r${restored.length + 1}`, label: item.label.slice(0, 60), source: ['automatic', 'ai', 'manual', 'restore'].includes(item.source) ? item.source : 'manual', plan });
+  }
+  candidatePlans = restored;
+  candidateSequence = Math.max(restored.length, Math.min(9999, Number(draft.candidateSequence) || 0));
+  let editingNote = '';
+  const editingPlan = draft.editing ? sanitizePlan(draft.editing.plan) : null;
+  if (editingPlan) {
+    if ((draft.editing.baseVersionId ?? null) === (data.seating?.versionId ?? null)) {
+      loadPlan(editingPlan);
+      appliedSource = ['automatic', 'ai', 'manual', 'restore'].includes(draft.editing.appliedSource) ? draft.editing.appliedSource : 'manual';
+      sourceHistoryId = (data.seatingHistory || []).some((entry) => entry.id === draft.editing.sourceHistoryId) ? draft.editing.sourceHistoryId : null;
+      saveLabel = typeof draft.editing.saveLabel === 'string' ? draft.editing.saveLabel.slice(0, 60) : '';
+      dirty = true;
+      editingNote = '저장하지 않은 편집안';
+    } else {
+      // 그 사이 다른 화면에서 자리표가 저장됐어요 → 편집 화면은 최신 저장안 그대로 두고, 편집하던 안은 후보로 남겨요
+      rememberCandidate(editingPlan, '임시 저장된 편집안');
+      compareKey = 'editing';
+      editingNote = '편집하던 안(그 사이 자리표가 새로 저장되어 후보로 옮겼어요)';
+    }
+  }
+  const bits = [candidatePlans.length ? `후보 ${candidatePlans.length}개` : '', editingNote].filter(Boolean);
+  if (bits.length) draftNotice = { text: `임시 저장해 둔 ${withJosa(bits.join(' · '), '을')} 불러왔어요${draft.savedAt ? ` (${fmtDate(new Date(draft.savedAt).toISOString())} 저장)` : ''}.` };
 }
 
 // ---------- 화면 ----------
@@ -515,7 +658,8 @@ function render() {
     value: round.id, text: round.name, selected: round.id === data.round.id ? true : null,
   })));
   roundSelect.addEventListener('change', () => {
-    if ((dirty || candidatePlans.length) && !confirm('저장하지 않은 편집안·후보가 있어요. 다른 회차로 이동할까요?')) { roundSelect.value = data.round.id; return; }
+    persistDraft();
+    if ((dirty || candidatePlans.length) && !draftPersisted && !confirm('저장하지 않은 편집안·후보가 있고 임시 저장도 하지 못했어요. 다른 회차로 이동할까요?')) { roundSelect.value = data.round.id; return; }
     skipUnload = true;
     location.href = `/t/${encodeURIComponent(adminToken)}/seats?round=${encodeURIComponent(roundSelect.value)}`;
   });
@@ -625,6 +769,7 @@ function render() {
       `${data.room.name} 자리표`,
       view.printLabel ? el('span', { class: 'print-view-label', text: ` · ${view.printLabel}` }) : null,
     ]),
+    searchBar(),
     view.flipRows ? null : podium,
     blocksEl,
     view.flipRows ? podium : null,
@@ -634,6 +779,11 @@ function render() {
   // 요약 & 주의
   const memoStudents = data.students.filter((s) => notes[s.id]?.memo || notes[s.id]?.front);
   const side = el('section', { class: 'card no-print' }, [
+    el('div', { class: 'balance-card', id: 'balance-card' }, [
+      el('div', { class: 'label', text: '자리표 균형 점수' }),
+      el('div', { class: 'balance-value' }, [balanceBadge(ev.balance, { big: true }), ev.balance ? el('span', { class: 'muted', text: ' / 100점' }) : el('span', { class: 'muted', text: ' 아직 앉은 학생이 없어요' })]),
+      ev.balance ? el('div', { class: 'muted balance-parts', id: 'balance-parts', text: ev.balance.parts.length ? `깎인 점수 ${ev.balance.penalty}점: ${balanceParts(ev.balance)}` : '살펴볼 자리가 없어요. 👍' }) : null,
+    ]),
     el('div', { class: 'stat-row' }, [
       el('div', { class: 'stat' }, [el('div', { class: 'label', text: '살펴볼 인접 관계' }), el('div', { class: 'value', text: `${ev.warnings.length}쌍`, style: { color: severityColor(ev.warnings[0]?.severity || 0).text } })]),
       el('div', { class: 'stat' }, [el('div', { class: 'label', text: '서로 좋은 사이 짝꿍' }), el('div', { class: 'value', text: `${ev.goodPairs}쌍` })]),
@@ -663,7 +813,7 @@ function render() {
     unassigned.length ? el('div', { style: { marginTop: '12px' } }, [
       el('h3', { text: '자리 없는 학생' }),
       el('p', { class: 'muted', text: '빈 자리를 먼저 누른 뒤 이름을 누르면 그 자리에 앉아요.' }),
-      el('div', { class: 'chips' }, unassigned.map((s) => el('button', { type: 'button', class: 'chip', text: s.name, onClick: () => {
+      el('div', { class: 'chips', id: 'unassigned-chips' }, unassigned.map((s) => el('button', { type: 'button', class: 'chip', dataset: { sid: s.id }, text: s.name, onClick: () => {
         if (!selected || seats[selected]) return toast('먼저 빈 자리를 눌러 주세요.');
         seats[selected] = s.id; selected = null; dirty = true; render();
       } }))),
@@ -680,6 +830,52 @@ function render() {
   ]);
 
   setChildren(app, header, comparisonPanel(), el('div', { class: 'grid-2 seat-layout' }, [chart, side]), notesSection());
+  applySearch();
+  persistDraft();
+}
+
+// ---------- 🔍 학생 찾기 ----------
+/** 자리표 위 검색 칸: 이름이나 초성을 적으면 그 학생 자리를 강조하고 나머지는 흐리게 해요. Enter 는 첫 번째 학생 자리 선택, Esc 는 지우기 */
+function searchBar() {
+  const input = el('input', { type: 'search', id: 'seat-search', class: 'seat-search-input', value: searchText, autocomplete: 'off', spellcheck: 'false',
+    placeholder: '학생 찾기 (이름 또는 초성 · 예: 하늘, ㄱㅎㄴ)', 'aria-label': '학생 찾기 (이름 또는 초성)' });
+  input.addEventListener('input', () => { searchText = input.value; applySearch(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); pickSearchResult(); }
+    if (e.key === 'Escape' && searchText) { e.preventDefault(); searchText = ''; input.value = ''; applySearch(); }
+  });
+  return el('div', { class: 'seat-search no-print' }, [
+    el('span', { class: 'seat-search-icon', 'aria-hidden': 'true', text: '🔍' }),
+    input,
+    el('span', { class: 'seat-search-result muted', id: 'seat-search-result', 'aria-live': 'polite' }),
+  ]);
+}
+
+/** 검색어에 맞는 자리와 "자리 없는 학생" 이름표에 표시를 붙여요 (화면을 다시 그리지 않아 입력이 끊기지 않아요) */
+function applySearch() {
+  const found = searchStudents(data.students, searchText);
+  const ids = new Set(found.map((st) => st.id));
+  const active = Boolean(searchText.trim());
+  document.querySelector('.seat-chart')?.classList.toggle('searching', active);
+  for (const node of document.querySelectorAll('.seat-chart .seat')) node.classList.toggle('found', ids.has(seats[node.dataset.seat]));
+  for (const chip of document.querySelectorAll('#unassigned-chips .chip')) chip.classList.toggle('found', ids.has(chip.dataset.sid));
+  const result = document.getElementById('seat-search-result');
+  if (!result) return;
+  const seatOf = Object.fromEntries(Object.entries(seats).map(([seatId, sid]) => [sid, seatId]));
+  const where = (st) => `${st.name}(${seatOf[st.id] ? seatLabel(seatOf[st.id]) : '자리 없음'})`;
+  result.textContent = !active ? '' : !found.length ? '찾는 학생이 없어요' : `${found.length}명 · ${found.slice(0, 3).map(where).join(', ')}${found.length > 3 ? ' …' : ''}${found.some((st) => seatOf[st.id]) ? ' · Enter 로 자리 선택' : ''}`;
+}
+
+/** Enter: 찾은 학생 가운데 자리에 앉은 첫 학생의 자리를 선택하고 그 자리로 화면을 옮겨요 */
+function pickSearchResult() {
+  const seatOf = Object.fromEntries(Object.entries(seats).map(([seatId, sid]) => [sid, seatId]));
+  const target = searchStudents(data.students, searchText).find((st) => seatOf[st.id]);
+  if (!target) return toast(searchText.trim() ? '자리에 앉은 학생 가운데 찾는 이름이 없어요.' : '찾을 학생 이름을 적어 주세요.');
+  zoneMode = false; roleMode = false;
+  selected = seatOf[target.id];
+  render();
+  document.querySelector(`.seat[data-seat="${selected}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  toast(`${target.name} 자리를 골랐어요. 다른 자리를 누르면 서로 바뀌어요.`, 3000);
 }
 
 const badgeLevel = (p) => (p >= 70 ? 'high' : p >= 40 ? 'medium' : 'low');
@@ -746,9 +942,9 @@ function applyAiSeating() {
   for (const seatId of pinned) if (seats[seatId]) fixed[seatId] = seats[seatId];
   const repaired = repairSeatAssignment({ assignment: aiSeating.assignment, students: data.students, layout, fixedSeats: fixed, roleSeats,
     roleAssignment: data.roleAssignment?.assignments || {} });
-  rememberCandidate({ ...currentPlan(), seats: repaired.seats }, `AI 후보 ${candidateSequence + 1}`, 'ai');
+  const item = rememberCandidate({ ...currentPlan(), seats: repaired.seats }, `AI 후보 ${candidateSequence + 1}`, 'ai');
   render();
-  return { moved: repaired.adjusted, short: repaired.unassigned };
+  return { moved: repaired.adjusted, short: repaired.unassigned, item };
 }
 
 /** AI 배정안을 적용한 뒤 보여 줄 안내: 배정안과 다르게 앉힌 학생이 있으면 알려 줘요 */
@@ -771,6 +967,8 @@ async function aiAssign() {
   if (!confirm(AI_CONFIRM)) return;
   aiBusy = true;
   render();
+  // AI 가 답을 만드는 동안 예상 진행률을 숫자와 막대로 보여 줘요 (화면 아래)
+  const progress = startAiProgress({ kind: 'seating', label: 'AI가 자리를 배정하고 있어요', fallbackMs: 60000 });
   try {
     await saveNotes();   // 저장하지 않은 떨어뜨리기/가까이 앉히기 규칙·👓 앞자리·메모도 AI 가 보도록
     const body = { roundId: data.round.id, layout, seats, pinned: [...pinned], zones, climate, roleSeats, options };
@@ -779,13 +977,49 @@ async function aiAssign() {
     aiBusy = false;
     if (!aiSeating?.assignment) throw new Error('AI 배정 결과를 받지 못했어요.');
     const applied = applyAiSeating();
-    const summary = (aiSeating.notes || '').trim();
-    toast(`${aiApplyMessage('AI 후보안을 만들었어요.', applied)}${summary ? ` ${summary.length > 80 ? `${summary.slice(0, 80)}…` : summary}` : ''}`, 6000);
+    progress.done({ ok: true });
+    showAiDone(applied);
   } catch (err) {
     aiBusy = false;
+    progress.done({ ok: false });
     render();
-    toast(err.message, 5000);
+    showDialog({ id: 'ai-seat-dialog', title: 'AI 자리 배정을 마치지 못했어요', body: [el('p', { text: err.message || '잠시 뒤 다시 시도해 주세요.' }), el('p', { class: 'muted', text: '지금까지의 편집안과 후보는 그대로 있어요.' })] });
   }
+}
+
+/** AI 배정이 끝났을 때 뜨는 팝업: 결과 요약을 보여 주고, 그 후보를 바로 편집안으로 열 수 있어요 */
+function showAiDone({ moved = 0, short = 0, item } = {}) {
+  const candidate = item ? evaluatePlan(item.plan)?.balance : null;
+  const current = Object.keys(seats).length ? evaluate().balance : null;
+  const summary = (aiSeating?.notes || '').trim();
+  const fixes = [
+    moved ? `현재 배치·고정·역할 자리·명단에 맞춰 ${moved}자리의 배정을 보정했어요.` : '',
+    short ? `${short}명은 자리가 모자라 앉히지 못했어요. 배치를 늘리거나 자동 배정을 눌러 주세요.` : '',
+    ...(aiSeating?.warnings || []).slice(0, 3),
+  ].filter(Boolean);
+  showDialog({
+    id: 'ai-seat-dialog',
+    title: '🤖 AI 후보안이 완성됐어요',
+    body: [
+      el('p', { class: 'ai-done-score' }, [
+        el('b', { text: item?.label || 'AI 후보' }), ' · 균형 점수 ', balanceBadge(candidate),
+        current ? el('span', { class: 'muted' }, [' (지금 편집안 ', balanceBadge(current), ')']) : null,
+      ]),
+      summary ? el('p', { class: 'ai-done-notes', text: summary.length > 240 ? `${summary.slice(0, 240)}…` : summary }) : null,
+      fixes.length ? el('ul', { class: 'muted ai-done-fixes' }, fixes.map((text) => el('li', { text }))) : null,
+      el('p', { class: 'muted', text: '바로 수정하기를 누르면 이 후보가 편집안으로 열려서 자리를 눌러 바꿀 수 있어요. 저장하기를 눌러야 자리표가 바뀌고, 편집 중이던 안은 후보로 남겨 둬요.' }),
+    ],
+    actions: [
+      { label: '이 후보 바로 수정하기', primary: true, id: 'ai-seat-edit-now', onClick: () => {
+        if (!item || !candidatePlans.includes(item)) return toast('후보를 찾지 못했어요. 후보 목록에서 골라 주세요.', 4000);
+        applyToEditing(item);
+        document.querySelector('.seat-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        toast('AI 후보를 편집안으로 열었어요. 자리를 눌러 바꾼 뒤 저장하기를 눌러 주세요.', 5000);
+      } },
+      { label: '먼저 비교하기', id: 'ai-seat-compare', onClick: () => document.getElementById('seating-comparison')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
+      { label: '닫기', id: 'ai-seat-close' },
+    ],
+  });
 }
 
 function seatCard(seatId, ev) {
@@ -1032,11 +1266,21 @@ function onSeatClick(seatId) {
   render();
 }
 
+/** 서버에 보낼 모양의 교사 메모: 내용이 있는 학생만 */
+function cleanNotes(source = notes) {
+  const out = {};
+  for (const [sid, n] of Object.entries(source || {})) if (n?.front || (n?.memo || '').trim()) out[sid] = { memo: (n.memo || '').trim(), front: Boolean(n.front) };
+  return out;
+}
+/** 저장하지 않은 메모·규칙이 있는지 (이건 임시 저장하지 않아서 나갈 때 물어봐요) */
+function notesChanged() {
+  if (!data) return false;
+  const ruleCore = (list) => (list || []).map((r) => ({ type: r.type, a: r.a, b: r.b, note: r.note || '' }));
+  return !sameSeatConfig({ students: cleanNotes(notes), rules: ruleCore(rules) }, { students: cleanNotes(data.teacherNotes?.students), rules: ruleCore(data.teacherNotes?.rules) });
+}
 /** 교사 메모(👓 앞자리·메모)와 지정 규칙을 서버에 저장해요 (저장하기와 AI 자리 배정이 같이 씀) */
 async function saveNotes() {
-  const cleanNotes = {};
-  for (const [sid, n] of Object.entries(notes)) if (n.front || (n.memo || '').trim()) cleanNotes[sid] = { memo: (n.memo || '').trim(), front: Boolean(n.front) };
-  await api(`${base}/notes`, { method: 'PUT', body: { notes: cleanNotes, rules } });
+  await api(`${base}/notes`, { method: 'PUT', body: { notes: cleanNotes(), rules } });
 }
 
 async function save() {
@@ -1065,7 +1309,12 @@ async function save() {
   } finally { saving = false; app.inert = false; render(); }
 }
 
-window.addEventListener('beforeunload', (e) => { if ((dirty || candidatePlans.length) && !skipUnload) { e.preventDefault(); e.returnValue = ''; } });
+// 나가기 전에 한 번 더 임시 저장. 후보와 편집안은 브라우저에 남으니 묻지 않고, 메모·규칙만 고쳤거나 임시 저장에 실패했을 때만 물어봐요
+window.addEventListener('beforeunload', (e) => {
+  persistDraft();
+  if ((notesChanged() || ((dirty || candidatePlans.length) && !draftPersisted)) && !skipUnload) { e.preventDefault(); e.returnValue = ''; }
+});
+window.addEventListener('pagehide', persistDraft);
 
 function latestResponseAt() {
   let latest = null;
@@ -1083,8 +1332,9 @@ function latestResponseAt() {
     rules = [...(data.teacherNotes?.rules || [])];
     setupPageNav(adminToken, data.round.id);
     document.title = `${data.room.name} 자리 배정`;
+    restoreDraft();      // 나갔다 와도 후보와 저장하지 않은 편집안이 남아 있게
     render();
-    const hasSaved = Object.keys(seats).length > 0;
+    const hasSaved = Object.keys(data.seating?.seats || {}).length > 0;
     if (hasSaved && data.seating?.updatedAt) {
       const latest = latestResponseAt();
       if (latest && latest > data.seating.updatedAt) { staleNotice = true; render(); }

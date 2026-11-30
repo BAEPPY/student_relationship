@@ -1,6 +1,7 @@
 // 학생별 상담 보고서 페이지 (/t/:adminToken/student-report?sid=…). 한 학생의 회차별 변화 · 관계 상세 · 돌아보기 · 상담 기록과
 // (선택) AI 상담 도움말을 한 문서로 보여 주고, 인쇄 · 한글 · 워드로 내보내요. 문서 모델은 서버(server/student-report.js)가 만들어요.
 import { api, el, toast, setChildren, setupPageNav } from './common.js';
+import { startAiProgress } from './ai-progress.js';
 import { renderDocument } from './report-render.js';
 
 const adminToken = decodeURIComponent(location.pathname.split('/')[2] || '');
@@ -114,9 +115,11 @@ async function runAi() {
   const target = sid;
   aiBusy = true;
   document.getElementById('report-controls')?.replaceWith(renderControls());
+  const progress = startAiProgress({ kind: 'student-report', label: `AI가 ${nameOf(target)} 학생의 상담 도움말을 쓰고 있어요`, fallbackMs: 45000 });
   try {
     const doc = await api(`${studentUrl(target, 'ai-report')}${reportQuery()}`, { method: 'POST' });
     aiBusy = false;
+    progress.done({ ok: true });
     if (target !== sid) { toast(`${nameOf(target)} 학생의 AI 상담 도움말을 만들었어요.`, 4000); document.getElementById('report-controls')?.replaceWith(renderControls()); return; }
     withAi = true;
     show(doc);
@@ -124,6 +127,7 @@ async function runAi() {
     document.querySelector('.report-doc h2:last-of-type')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) {
     aiBusy = false;
+    progress.done({ ok: false });
     document.getElementById('report-controls')?.replaceWith(renderControls());
     toast(err.message || 'AI 상담 도움말을 만들지 못했어요.', 5000);
   }
