@@ -18,6 +18,7 @@
 // 자유 서술(이유, 메모, 짝 희망 등)에 들어 있는 반 친구 이름도 가명으로 바꾼 뒤 보냅니다.
 
 import Anthropic from '@anthropic-ai/sdk';
+import { replaceFixingJosa } from '../public/js/josa.js';
 import { SELECTION_CRITERIA, TRAITS, bodyLabels } from './roles.js';
 import { tagLabel } from './reasons.js';
 import { layoutSeats } from './seating.js';
@@ -102,6 +103,7 @@ function parseJsonLoose(text) {
 }
 
 // ---------- 가명 처리 ----------
+const LABEL_PATTERN = /(?<![A-Za-z0-9])S(\d{1,3})(?![0-9A-Za-z])/g;   // 글 속의 가명 (S1 · S12 …)
 
 /**
  * 학생 명단을 S1, S2… 가명으로 바꾸는 도구.
@@ -162,15 +164,11 @@ export function pseudonymize(students) {
     for (const { re, replacement } of rules) out = out.replace(re, replacement);
     return out;
   };
-  const restore = (text) => {
-    const s = String(text ?? '');
-    if (!s) return s;
-    return s.replace(/(^|[^A-Za-z0-9])S(\d{1,3})(?![0-9A-Za-z])/g, (m, pre, num) => {
-      const name = nameOf.get(`S${Number(num)}`);
-      return name ? `${pre}${name}` : m;
-    });
-  };
-  return { label, reverse, redact, restore, roster };
+  // 가명을 다른 낱말로 바꿔 끼웁니다. AI 는 "S3를", "S7가"처럼 가명에 맞춰 조사를 붙이므로,
+  // 실제 이름(강채범 · 정서원 …)의 받침에 맞게 뒤따르는 조사도 함께 고쳐요 ("강채범를" → "강채범을").
+  const swap = (text, pick) => replaceFixingJosa(text, LABEL_PATTERN, (m) => pick(`S${Number(m[1])}`));
+  const restore = (text) => swap(text, (lab) => nameOf.get(lab) || null);
+  return { label, reverse, redact, restore, swap, roster };
 }
 
 // ---------- 공통 호출 ----------
@@ -844,10 +842,11 @@ export async function aiStudentReport(input = {}) {
   const str = (t, max = 900) => clip(pseudo.restore(String(t ?? '').trim()), max);
   // 학부모 멘트: 대상 학생이 아닌 가명·실명은 '다른 친구'로 가립니다 (누가 어떻게 표시했는지 드러나지 않게)
   const others = pseudo.roster.filter((r) => r.label !== me && r.name.length >= 2).map((r) => r.name).sort((a, b) => b.length - a.length);
+  const myName = pseudo.roster.find((r) => r.label === me)?.name || null;
   const parent = (t, max = 600) => {
-    let out = String(t ?? '').replace(/(^|[^A-Za-z0-9])S(\d{1,3})(?![0-9A-Za-z])/g, (m, pre, num) => (`S${Number(num)}` === me ? m : `${pre}다른 친구`));
-    out = pseudo.restore(out.trim());
-    for (const name of others) out = out.split(name).join('다른 친구');
+    // 대상 학생의 가명은 이름으로, 다른 학생의 가명은 '다른 친구'로 (뒤따르는 조사도 바뀐 낱말에 맞춰요)
+    let out = pseudo.swap(String(t ?? '').trim(), (lab) => (lab === me ? myName : '다른 친구'));
+    for (const name of others) out = replaceFixingJosa(out, new RegExp(escapeRegExp(name), 'g'), () => '다른 친구');
     return clip(out, max);
   };
   const arr = (v, max) => (Array.isArray(v) ? v : []).slice(0, max);

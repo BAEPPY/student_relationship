@@ -1,6 +1,7 @@
 // 1인 1역: 기본 역할 목록, 성향 항목, 지원서·성향 검증, 지난달 역할 조회, 현황 텍스트 가져오기
 import { newId } from './tokens.js';
 import { findStudents } from '../public/js/notes-parser.js';
+import { withJosa } from '../public/js/josa.js';
 
 export const DEFAULT_ROLES = [
   { id: 'broom', name: '빗자루의 마법사', subtitle: '해리포터, 헤르미온느', slots: 2, description: '친구들이 쓴 빗자루와 쓰레받기를 1. 바깥으로 튀어나오지 않고 2. 문이 잘 닫히도록 예쁘게 정리해요. (+ 복도, 교실 앞 등 쓸어야 할 순간이 생기면 솔선수범해요.)' },
@@ -254,14 +255,14 @@ export function validateApplication(input, roles, excludedRoleIds = []) {
     if (!roleId) { if (i === 0) throw bad('1지망 역할을 골라 주세요.'); return; }
     const role = roleMap.get(roleId);
     if (!role) throw bad('없는 역할이 포함되어 있어요.');
-    if (excluded.has(roleId)) throw bad(`${role.name}은(는) 지난달에 맡았던 역할이라 이번 달에는 지원할 수 없어요.`);
-    if (seen.has(roleId)) throw bad(`${role.name}이(가) 두 번 들어 있어요. 지망마다 다른 역할을 골라 주세요.`);
+    if (excluded.has(roleId)) throw bad(`${withJosa(role.name, '은')} 지난달에 맡았던 역할이라 이번 달에는 지원할 수 없어요.`);
+    if (seen.has(roleId)) throw bad(`${withJosa(role.name, '이')} 두 번 들어 있어요. 지망마다 다른 역할을 골라 주세요.`);
     seen.add(roleId);
     const reason = String(c?.reason ?? '').trim();
     const helpClass = String(c?.helpClass ?? '').trim();
     const helpSelf = String(c?.helpSelf ?? '').trim();
     for (const [v, label] of [[reason, '하고 싶은 이유'], [helpClass, '우리 반에 도움 되는 점'], [helpSelf, '나에게 도움 되는 점']]) {
-      if (v.length > LIMITS.reason) throw bad(`${label}은(는) ${LIMITS.reason}자 이하로 적어 주세요.`);
+      if (v.length > LIMITS.reason) throw bad(`${withJosa(label, '은')} ${LIMITS.reason}자 이하로 적어 주세요.`);
     }
     if (reason.length < 10) throw bad(`${i + 1}지망 ${role.name}: 하고 싶은 이유를 10자 이상 적어 주세요.`);
     choices.push({ roleId, reason, helpClass, helpSelf });

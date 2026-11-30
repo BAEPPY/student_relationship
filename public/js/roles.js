@@ -1,6 +1,7 @@
 // 선생님 1인 1역 페이지: 역할 목록 · 지난달 현황 · 지원 현황 · 자동 배정/수정/확정 · 내보내기
 import { api, el, toast, setChildren, fmtDate, copyText, setupPageNav } from './common.js';
 import { renderRoleBalance } from './role-balance.js';
+import { josa, withJosa } from './josa.js';
 
 const adminToken = decodeURIComponent(location.pathname.split('/')[2] || '');
 const base = `/api/teacher/${encodeURIComponent(adminToken)}`;
@@ -356,7 +357,7 @@ function renderRoles() {
         const members = r.id ? roleMembers(r.id) : [];
         const lines = [];
         if (c?.total) lines.push(`"${name}"에 지원한 학생이 ${c.total}명 있어요.`);
-        if (members.length) lines.push(`‘${name}’을(를) 맡은 학생 ${members.length}명이 역할을 잃어요. 저장하면 배정이 수정되어 다시 확정해야 해요.`);
+        if (members.length) lines.push(`‘${name}’${josa(name, '을')} 맡은 학생 ${members.length}명이 역할을 잃어요. 저장하면 배정이 수정되어 다시 확정해야 해요.`);
         if (lines.length && !confirm(`${lines.join('\n')} 그래도 지울까요?`)) return;
         draft.splice(i, 1); ui.roles.dirty = true; renderAll();
       } })]),
@@ -668,7 +669,7 @@ function violationFor(sid, roleId) {
   const role = roleById(roleId);
   if (!role) return null;
   const prev = state.previousRoles || { month: null, byStudent: {} };
-  if ((prev.byStudent?.[sid] || []).includes(roleId)) return `${nameOf(sid)}: ${role.name}은(는) 지난달(${prev.month || '지난달'})에도 맡았던 역할이에요.`;
+  if ((prev.byStudent?.[sid] || []).includes(roleId)) return `${nameOf(sid)}: ${withJosa(role.name, '은')} 지난달(${prev.month || '지난달'})에도 맡았던 역할이에요.`;
   const bad = (ui.board.assignments[roleId] || []).filter((o) => o !== sid && badPairs.has(pairKey(sid, o)));
   if (bad.length) return `${nameOf(sid)} · ${bad.map(nameOf).join(', ')}: 안 좋은 사이 표시가 있는데 같은 역할이에요.`;
   return null;
@@ -679,7 +680,7 @@ function violationList() {
   for (const [roleId, sids] of Object.entries(ui.board.assignments)) {
     const role = roleById(roleId);
     if (!role) continue;
-    for (const sid of sids) if ((prev.byStudent?.[sid] || []).includes(roleId)) out.push(`${nameOf(sid)}: ${role.name}은(는) 지난달(${prev.month})에도 맡았던 역할이에요.`);
+    for (const sid of sids) if ((prev.byStudent?.[sid] || []).includes(roleId)) out.push(`${nameOf(sid)}: ${withJosa(role.name, '은')} 지난달(${prev.month})에도 맡았던 역할이에요.`);
     for (let i = 0; i < sids.length; i++) for (let j = i + 1; j < sids.length; j++) if (badPairs.has(pairKey(sids[i], sids[j]))) out.push(`${role.name}: ${nameOf(sids[i])} · ${nameOf(sids[j])} 사이에 안 좋은 사이 표시가 있어요.`);
     if (sids.length > role.slots) out.push(`${role.name}: 정원(${role.slots}명)보다 ${sids.length - role.slots}명 많아요.`);
   }
@@ -699,7 +700,7 @@ function moveStudent(sid, roleId) {
   if (roleId) {
     const role = roleById(roleId);
     if (!role) return;
-    if ((ui.board.assignments[roleId] || []).length >= role.slots) { toast(`${role.name}은(는) 정원(${role.slots}명)이 다 찼어요. 먼저 한 명을 빼 주세요.`, 3000); return; }
+    if ((ui.board.assignments[roleId] || []).length >= role.slots) { toast(`${withJosa(role.name, '은')} 정원(${role.slots}명)이 다 찼어요. 먼저 한 명을 빼 주세요.`, 3000); return; }
   }
   for (const list of Object.values(ui.board.assignments)) { const i = list.indexOf(sid); if (i >= 0) list.splice(i, 1); }
   if (roleId) ui.board.assignments[roleId].push(sid);
@@ -728,7 +729,7 @@ function swapStudents(a, b) {
   ui.board.selected = null;
   renderAll();
   const notes = [rb ? violationFor(a, rb) : null, ra ? violationFor(b, ra) : null].filter(Boolean);
-  toast(notes.length ? `주의: ${notes[0]}` : `${nameOf(a)} 과(와) ${nameOf(b)} 의 자리를 바꿨어요.`, notes.length ? 3500 : 2200);
+  toast(notes.length ? `주의: ${notes[0]}` : `${withJosa(nameOf(a), '과')} ${nameOf(b)}의 자리를 바꿨어요.`, notes.length ? 3500 : 2200);
 }
 
 function onChipClick(sid) {
@@ -905,7 +906,7 @@ function renderBoard() {
         ? el('div', { class: 'alert info no-print', text: `${METHOD_LABEL[a.method] || a.method} 초안 · ${fmtDate(a.updatedAt || a.createdAt)}${ui.board.dirty ? ' · 수정 중 (저장 전)' : ''}. 아직 학생에게는 보이지 않아요.` })
         : el('div', { class: 'alert info no-print', text: '아직 배정이 없어요. "규칙 배정"을 누르거나, 아래 "아직 배정 안 됨" 칸의 이름표를 역할 카드로 끌어다 놓아 직접 배정할 수 있어요.' }),
     el('p', { class: 'muted no-print', text: `이름표를 끌어서 다른 역할 카드나 "아직 배정 안 됨" 칸에 놓으면 옮겨져요. 이름표를 한 번 누른 뒤 옮길 카드를 눌러도 되고, 다른 이름표를 누르면 두 학생의 자리가 서로 바뀌어요. 정원이 찬 카드에는 넣을 수 없어요. 빨간 테두리는 지난달(${prev.month || '기록 없음'})과 같은 역할이거나 안 좋은 사이끼리 같은 역할인 경우예요. "?"를 누르면 배정 이유를 볼 수 있어요.` }),
-    selecting ? el('div', { class: 'alert warn no-print', text: `${nameOf(ui.board.selected)} 을(를) 골랐어요. 옮길 역할 카드나 "아직 배정 안 됨" 칸을 누르세요. 이름표를 다시 누르면 취소돼요.` }) : null,
+    selecting ? el('div', { class: 'alert warn no-print', text: `${withJosa(nameOf(ui.board.selected), '을')} 골랐어요. 옮길 역할 카드나 "아직 배정 안 됨" 칸을 누르세요. 이름표를 다시 누르면 취소돼요.` }) : null,
     el('div', { class: 'stat-row board-stats no-print' }, [
       statTile('1지망', st.first, '#1e6b32'), statTile('2지망', st.second), statTile('3지망', st.third),
       statTile('지망 외', st.other, st.other ? '#b26a00' : null), statTile('지원서 없음', st.noapp, st.noapp ? '#b26a00' : null), statTile('미배정', st.unassigned, st.unassigned ? '#d63d4f' : null),

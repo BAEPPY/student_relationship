@@ -7,6 +7,7 @@ import { TRAITS, roomRoles } from './roles.js';
 import { tagLabel } from './reasons.js';
 import { classScore } from './history.js';
 import { detectGroups } from './cliques.js';
+import { withJosa } from '../public/js/josa.js';
 import { isIntro, listKnown, QUALITY_KO } from './intro.js';
 
 const MAX_ROUNDS = 8;                 // 보고서·AI 에 넣는 최근 회차 수
@@ -214,7 +215,7 @@ export function studentReportDocument({ room, studentId, now = new Date(), follo
       if (group) {
         const mates = group.members.filter((id) => id !== studentId).map(nameOf);
         const clashes = cliques.between.filter((b) => b.a === group.id || b.b === group.id)
-          .map((b) => `무리 ${b.a === group.id ? b.b : b.a}와(과) ${b.bad}건`);
+          .map((b) => `무리 ${withJosa(String(b.a === group.id ? b.b : b.a), '와')} ${b.bad}건`);
         para(`좋은 사이 표시를 따라 묶어 보면 ${mates.join(', ')} 학생과 같은 무리예요 (무리 ${group.id} · ${group.members.length}명 · 서로 좋은 사이 ${group.mutual}쌍).${group.internalBad ? ` 이 무리 안에 안 좋은 사이로 표시한 쌍이 ${group.internalBad}쌍 있어요.` : ''}${clashes.length ? ` 이 무리와 다른 무리 사이의 안 좋은 사이: ${clashes.join(', ')}.` : ''}`);
       } else {
         para(`좋은 사이로 이어진 친구가 없어 어느 무리에도 들지 않았어요.${last.submitted ? '' : ' 아직 제출하지 않아서일 수 있어요.'}`);

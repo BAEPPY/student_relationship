@@ -1,5 +1,6 @@
 import { api, el, toast, copyText, copyRich, fmtDate, savedRooms, setChildren, helpTip, TYPE_LABEL, TYPE_ICON, monthLabelOf } from './common.js';
 import { RelationGraph, GRAPH_MOTION_KEY, GROUP_COLORS } from './graph.js';
+import { withJosa } from './josa.js';
 
 const GROUP_COLOR_KEY = 'relmap.groupColors';   // 관계도 무리 색 켬/끔 (이 브라우저에 기억)
 
@@ -800,7 +801,7 @@ function showEdgePopover(edge, pt) {
         el('span', { class: `badge ${reverse.type}`, text: `${TYPE_ICON[reverse.type]} ${relLabel(reverse.type)}` }),
         el('button', { type: 'button', class: 'btn small', style: { marginLeft: '6px' }, text: '보기', onClick: () => { ui.selectedEdge = `${reverse.from}>${reverse.to}`; graph.setSelectedEdge(ui.selectedEdge); showEdgePopover(reverse, pt); } }),
       ])
-      : el('div', { class: 'muted', style: { marginTop: '8px', fontSize: '13px' }, text: `${nameOf(edge.to)}은(는) ${nameOf(edge.from)}을(를) 표시하지 않았어요.` }),
+      : el('div', { class: 'muted', style: { marginTop: '8px', fontSize: '13px' }, text: `${withJosa(nameOf(edge.to), '은')} ${withJosa(nameOf(edge.from), '을')} 표시하지 않았어요.` }),
   ]);
   container.append(box);
   popoverEl = box;

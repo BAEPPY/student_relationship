@@ -1,5 +1,6 @@
 import { api, el, svgEl, toast, TYPE_LABEL, TYPE_ICON, avatarColor, mascotSvg, monthLabelOf } from './common.js';
 import { createDraftController } from './student-drafts.js';
+import { finalSound } from './josa.js';
 
 const token = decodeURIComponent(location.pathname.split('/')[2] || '');
 const app = document.getElementById('app');
@@ -236,10 +237,9 @@ async function submitSection(section, body) {
 
 // ---------- 한국어 조사 ----------
 function josa(word, [a, b]) {
-  const ch = word[word.length - 1] || '';
-  const code = ch.charCodeAt(0);
-  if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 ? b : a;
-  return `${a}(${b})`;
+  const sound = finalSound(word);   // 숫자 · 영문자로 끝나는 이름(김민준A · 3모둠)도 읽는 소리로 골라요
+  if (sound === null) return `${a}(${b})`;
+  return sound === 'none' ? a : b;
 }
 
 // ---------- 유효성 ----------

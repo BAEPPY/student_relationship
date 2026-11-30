@@ -112,7 +112,7 @@ describe('가명 처리', () => {
     assert.equal(p.redact('아무 이름도 없는 문장'), '아무 이름도 없는 문장');
     assert.equal(p.redact(''), '');
     assert.deepEqual(p.roster.map((r) => r.label), ['S1', 'S2', 'S3', 'S4']);
-    assert.equal(p.restore('S1와 S2는 S9와 달라요. S10도.'), '김하늘와 이도윤는 S9와 달라요. S10도.');
+    assert.equal(p.restore('S1와 S2는 S9와 달라요. S10도.'), '김하늘과 이도윤은 S9와 달라요. S10도.');   // 이름의 받침에 맞게 조사도 고쳐요
   });
 
   test('같은 이름이 둘이면 둘 다 표시', () => {
@@ -174,7 +174,7 @@ describe('관계 분석 (aiAnalyzeRelationships)', () => {
 
     assert.equal(result.summary, '김하늘과 이도윤 사이를 살펴보면 좋겠어요.');
     assert.deepEqual(result.pairs.map((p) => [p.a, p.b, p.riskLevel]), [['st_a1', 'st_b2', 'high'], ['st_c3', 'st_d4', 'low']]);
-    assert.equal(result.pairs[0].analysis, '이도윤가 김하늘을 놀려요');
+    assert.equal(result.pairs[0].analysis, '이도윤이 김하늘을 놀려요');
     assert.equal(result.students.length, 1);
     assert.equal(result.students[0].id, 'st_a1');
     assert.deepEqual(result.students[0].roleFit, [{ roleId: 'broom', reason: '정리 잘함' }]);
@@ -301,7 +301,7 @@ describe('1인 1역 배정 (aiAssignRoles)', () => {
     assert.deepEqual(result.assignments, { broom: ['st_a1', 'st_c3'], desks: ['st_b2'] });
     assert.deepEqual(Object.keys(result.explanations), ['st_a1', 'st_b2']);
     assert.equal(result.explanations.st_a1, '정리정돈을 잘한다고 적어 주어서 빗자루의 마법사를 맡게 되었어요.');
-    assert.equal(result.notes, '[broom] 에 지원자가 몰려 이도윤는 2지망 역할을 받았어요.');
+    assert.equal(result.notes, '[broom] 에 지원자가 몰려 이도윤은 2지망 역할을 받았어요.');
   });
 
   test('프롬프트 빌더는 실명·id 를 넣지 않음', () => {
@@ -400,7 +400,7 @@ describe('추가 검증 (검토 후)', () => {
     const result = await aiAnalyzeRelationships({ ai, students, roles, relations: [], pairs: [], teacherNotes: {}, profiles: {}, applications: {}, previousRoles: { month: '2026년 9월', byStudent: { a1: ['r1'] } } });
     assert.deepEqual(result.students.map((s) => s.id), ['a1']);
     assert.deepEqual(result.students[0].roleFit.map((f) => f.roleId), ['r2']);
-    assert.ok(result.pairs[0].conflictType.startsWith('이도윤와 김하늘의'));
+    assert.ok(result.pairs[0].conflictType.startsWith('이도윤과 김하늘의'));
     assert.ok(result.pairs[0].conflictType.length <= 61); // 60자 + 말줄임표
     assert.ok(!/S\d/.test(result.pairs[0].conflictType));
   });
@@ -467,7 +467,7 @@ describe('지난 회차 흐름 (분석 프롬프트 · 결과의 trend)', () => 
     assert.ok(schema.properties.students.items.required.includes('trend'));
     assert.equal(result.pairs.find((p) => p.a === 'st_a1').trend, 'continuing');
     assert.equal(result.pairs.find((p) => p.a === 'st_c3').trend, 'unclear', '모르는 값은 unclear');
-    assert.equal(result.students[0].trend, '9월보다 이도윤와의 사이가 나아졌어요');
+    assert.equal(result.students[0].trend, '9월보다 이도윤과의 사이가 나아졌어요');
     assert.deepEqual(result.historyRounds, [{ id: 'r-sep', name: '2026년 9월' }, { id: 'r-oct', name: '2026년 10월' }]);
     const none = await aiAnalyzeRelationships({ ...analysisInput(createAiClient({ apiKey: '', client: fakeClient(textMessage(canned)).client })) });
     assert.deepEqual(none.historyRounds, [], '지난 회차를 안 넣으면 빈 목록');

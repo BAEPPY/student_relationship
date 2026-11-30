@@ -750,7 +750,7 @@ describe('1인 1역 AI 흐름 (가짜 클라이언트)', () => {
     assert.equal(calls[0].output_config.format.type, 'json_schema');
     assert.equal(calls[0].fallbacks, 'default');
     const a = view.json.aiAnalysis;
-    assert.equal(a.summary, '김하늘과 이도윤는 가깝고, 박서연은 조용한 편이에요.', '가명이 실명으로 돌아옴');
+    assert.equal(a.summary, '김하늘과 이도윤은 가깝고, 박서연은 조용한 편이에요.', '가명이 실명으로 돌아옴');
     assert.equal(a.pairs.length, 1, '모르는 가명(S9) 쌍은 버림');
     assert.deepEqual([a.pairs[0].a, a.pairs[0].b, a.pairs[0].riskLevel], [s1.id, s2.id, 'medium']);
     assert.equal(a.pairs[0].analysis, '김하늘이 이도윤에게 장난을 자주 쳐요.');

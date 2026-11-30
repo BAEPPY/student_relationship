@@ -1,4 +1,5 @@
 import { tagWeight, tagLabel } from './reasons.js';
+import { withJosa } from '../public/js/josa.js';
 
 /**
  * 학생별 통계: 받은/준 좋은·안 좋은 사이 목록, 연결 수(degree), 제출 여부
@@ -121,7 +122,7 @@ export function analyzeConflicts(room, stats = computeStats(room)) {
         const from = tAB === 'bad' ? a : b;
         const to = from === a ? b : a;
         factors.push({
-          label: `${nameOf(to)}은(는) 좋은 사이로, ${nameOf(from)}은(는) 안 좋은 사이로 표시함 (기대 불일치)`,
+          label: `${withJosa(nameOf(to), '은')} 좋은 사이로, ${withJosa(nameOf(from), '은')} 안 좋은 사이로 표시함 (기대 불일치)`,
           delta: 0,
           kind: 'base',
         });
@@ -169,12 +170,12 @@ export function analyzeConflicts(room, stats = computeStats(room)) {
           if (typeOf(get(from, to)) !== 'bad') continue;
           const inBad = stats[to].inBad.length;
           if (inBad >= 3) {
-            factors.push({ label: `${nameOf(to)}이(가) ${inBad}명에게 안 좋은 사이로 지목됨`, delta: 6, kind: 'structure' });
+            factors.push({ label: `${withJosa(nameOf(to), '이')} ${inBad}명에게 안 좋은 사이로 지목됨`, delta: 6, kind: 'structure' });
             score += 6;
           }
           // 4) 고립 위험: 아무도 좋은 사이로 지목하지 않음
           if (submittedCount >= 3 && stats[to].inGood.length === 0) {
-            factors.push({ label: `${nameOf(to)}을(를) 좋은 사이로 지목한 학생이 없음 (고립 위험)`, delta: 5, kind: 'structure' });
+            factors.push({ label: `${withJosa(nameOf(to), '을')} 좋은 사이로 지목한 학생이 없음 (고립 위험)`, delta: 5, kind: 'structure' });
             score += 5;
           }
         }

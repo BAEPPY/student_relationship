@@ -183,11 +183,11 @@ describe('AI 학생 상담 도움말 (프롬프트 · 결과)', () => {
     const sent = JSON.stringify(calls[0]);
     for (const name of ['김하늘', '이도윤', '박서연', '최지우']) assert.ok(!sent.includes(name), name);
     assert.equal(calls[0].output_config.format.schema.required.join(), 'overview,trend,watchPoints,counseling,parentTalk,cautions');
-    assert.equal(result.overview, '김하늘은 이도윤와 서먹하지만 박서연과 가까워졌어요.');
-    assert.deepEqual(result.watchPoints, [{ title: '이도윤와의 사이', detail: '계속 지켜봐 주세요.' }]);
+    assert.equal(result.overview, '김하늘은 이도윤과 서먹하지만 박서연과 가까워졌어요.');
+    assert.deepEqual(result.watchPoints, [{ title: '이도윤과의 사이', detail: '계속 지켜봐 주세요.' }]);
     assert.deepEqual(result.counseling.questions, ['요즘 누구랑 놀아?', 'q3', 'q4', 'q5'], '빈 질문은 빼고 5개까지');
     assert.equal(result.parentTalk.opening, '김하늘은 꼼꼼해요.');
-    assert.deepEqual(result.parentTalk.points, ['다른 친구와 다툰 적이 있지만 나아지고 있어요.', '다른 친구이 놀렸다고 해요.'], '다른 학생의 가명·실명은 가림');
+    assert.deepEqual(result.parentTalk.points, ['다른 친구와 다툰 적이 있지만 나아지고 있어요.', '다른 친구가 놀렸다고 해요.'], '다른 학생의 가명·실명은 가림');
     assert.equal(result.parentTalk.closing, '김하늘과 이야기 나눠 주세요.');
     await assert.rejects(aiStudentReport({ ai: createAiClient({ apiKey: '', client }), ...input(), studentId: 'ghost' }), (e) => e.status === 400);
     await assert.rejects(aiStudentReport({ ai: null, ...input() }), (e) => e.status === 503);

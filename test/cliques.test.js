@@ -115,7 +115,7 @@ test('선생님 화면 응답과 학급 보고서에 친한 무리가 들어간�
     const sr = (await call(`/api/teacher/${admin}/students/${ga.id}/report.json`)).body;
     const text = sr.blocks.filter((b) => b.type === 'paragraph').map((b) => b.text).join('\n');
     assert.match(text, /나래 학생과 같은 무리예요 \(무리 1 · 2명/);
-    assert.match(text, /무리 2와\(과\) 1건/);
+    assert.match(text, /무리 2와 1건/);   // 숫자도 읽는 소리(이)에 맞춰 "와"
     const lone = (await call(`/api/teacher/${admin}/students/${ma.id}/report.json`)).body;
     assert.match(lone.blocks.filter((b) => b.type === 'paragraph').map((b) => b.text).join('\n'), /어느 무리에도 들지 않았어요/);
   } finally {

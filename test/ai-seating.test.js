@@ -198,13 +198,13 @@ describe('자리 배정 호출 (aiAssignSeats)', () => {
     assertNoRealData(JSON.stringify(params));
 
     assert.deepEqual(result.pairs, [
-      { a: 'st_a1', b: 'st_b2', probability: 97, reason: '이도윤가 김하늘을 자주 놀려요.' },
+      { a: 'st_a1', b: 'st_b2', probability: 97, reason: '이도윤이 김하늘을 자주 놀려요.' },
       { a: 'st_d4', b: 'st_a1', probability: 50, reason: '숫자 아님' },
       { a: 'st_c3', b: 'st_d4', probability: 2, reason: '' },
     ]);
     assert.deepEqual(result.assignment, { 'b0-r0-c0': 'st_a1', 'b0-r0-c1': 'st_b2', 'b0-r1-c1': 'st_d4' });
     assert.deepEqual(result.explanations, { st_a1: '김하늘은 앞줄이 필요해서 앞에 앉았어요.' });
-    assert.equal(result.notes, '이도윤와 김하늘은 떨어뜨렸어요.');
+    assert.equal(result.notes, '이도윤과 김하늘은 떨어뜨렸어요.');
     assert.equal(result.truncated, false);
   });
 
@@ -385,13 +385,13 @@ describe('AI 자리 배정 API (가짜 클라이언트)', () => {
     assert.equal(typeof a.model, 'string');
     assert.equal(a.truncated, false);
     assert.deepEqual(a.pairs, [
-      { a: s1.id, b: s2.id, probability: 72, reason: '김하늘이 이도윤를 놀린 적이 있어요.' },
-      { a: s2.id, b: s3.id, probability: 35, reason: '박서연이 이도윤와 자주 다퉈요.' },
+      { a: s1.id, b: s2.id, probability: 72, reason: '김하늘이 이도윤을 놀린 적이 있어요.' },
+      { a: s2.id, b: s3.id, probability: 35, reason: '박서연이 이도윤과 자주 다퉈요.' },
     ]);
     // 보정: 고정 자리(S2 → b0-r0-c0) 유지, 역할 자리(b0-r0-c1)에 담당 S1 이동, 밀려난 S3 은 빈자리 앞줄부터
     assert.deepEqual(a.assignment, { 'b0-r0-c0': s2.id, 'b0-r0-c1': s1.id, 'b0-r1-c0': s3.id });
     assert.deepEqual(a.explanations, { [s1.id]: '김하늘은 아나운서라 칠판 가까이 앉았어요.', [s3.id]: '박서연은 앞자리가 필요해요.' });
-    assert.equal(a.notes, '이도윤와 박서연은 떨어뜨렸어요.');
+    assert.equal(a.notes, '이도윤과 박서연은 떨어뜨렸어요.');
     assert.deepEqual(a.warnings, []);
     // 저장된 자리표는 그대로
     assert.deepEqual(r.json.seating.seats, savedSeating.seats);
@@ -433,8 +433,8 @@ describe('AI 자리 배정 API (가짜 클라이언트)', () => {
     const after = view.json.aiSeating;
     assert.deepEqual(after.pairs, []);
     assert.deepEqual(after.assignment, { 'b0-r0-c0': s1.id, 'b0-r1-c0': s3.id });
-    assert.deepEqual(after.explanations, { [s1.id]: '김하늘은 (삭제된 학생)와 떨어졌어요.' });
-    assert.equal(after.notes, '(삭제된 학생)를 눈여겨봐 주세요.');
+    assert.deepEqual(after.explanations, { [s1.id]: '김하늘은 (삭제된 학생)과 떨어졌어요.' });
+    assert.equal(after.notes, '(삭제된 학생)을 눈여겨봐 주세요.');
     assert.ok(!JSON.stringify(after).includes('이도윤'));
   });
 
@@ -536,22 +536,22 @@ describe('AI 자리 배정 API (가짜 클라이언트)', () => {
     };
     r = await call(`/api/teacher/${t}/ai/seating`, 'POST', { roundId, layout, seats: {} });
     assert.equal(r.status, 200, r.text);
-    assert.equal(r.json.aiSeating.notes, '이도윤를 눈여겨봐 주세요.');
+    assert.equal(r.json.aiSeating.notes, '이도윤을 눈여겨봐 주세요.');
 
     r = await call(`/api/teacher/${t}/students/${s2.id}`, 'PATCH', { name: '정우진' });
     assert.equal(r.status, 200, r.text);
     const a = r.json.aiAnalysis;
-    assert.equal(a.summary, '정우진는 활발한 편이에요.');
+    assert.equal(a.summary, '정우진은 활발한 편이에요.');
     assert.equal(a.pairs[0].analysis, '김하늘이 정우진의 장난에 속상해해요.');
     assert.equal(a.pairs[0].conflictType, '정우진 놀림');
-    assert.equal(a.pairs[0].advice, '정우진를 김하늘과 떨어뜨려요.');
-    assert.equal(a.students[0].summary, '정우진는 활발해요.');
-    assert.equal(a.students[0].strengths, '정우진는 발표를 잘해요.');
-    assert.equal(a.students[0].roleFit[0].reason, '정우진는 목소리가 커요.');
+    assert.equal(a.pairs[0].advice, '정우진을 김하늘과 떨어뜨려요.');
+    assert.equal(a.students[0].summary, '정우진은 활발해요.');
+    assert.equal(a.students[0].strengths, '정우진은 발표를 잘해요.');
+    assert.equal(a.students[0].roleFit[0].reason, '정우진은 목소리가 커요.');
     const b = r.json.aiSeating;
-    assert.equal(b.pairs[0].reason, '김하늘이 정우진를 놀려요.');
-    assert.equal(b.explanations[s2.id], '정우진는 뒤에 앉았어요.');
-    assert.equal(b.notes, '정우진를 눈여겨봐 주세요.');
+    assert.equal(b.pairs[0].reason, '김하늘이 정우진을 놀려요.');
+    assert.equal(b.explanations[s2.id], '정우진은 뒤에 앉았어요.');
+    assert.equal(b.notes, '정우진을 눈여겨봐 주세요.');
     assert.ok(!JSON.stringify({ a, b }).includes('이도윤'), '옛 이름이 AI 글에 남지 않음');
 
     // 다음 AI 자리 배정 요청: 지난 AI 분석 글이 프롬프트에 들어가도 옛 실명은 없어야 함

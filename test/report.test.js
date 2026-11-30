@@ -239,7 +239,7 @@ describe('학급 종합 보고서 API', () => {
     assert.deepEqual(aiTable.columns.map((x) => x.label), ['학생', '관심 점수', '이유']);
     assert.deepEqual(aiTable.rows.map((row) => row.map(cellText)), [
       [`${a.name} ↔ ${b.name}`, '72/100점', '서로 안 좋은 사이로 표시했어요.'],
-      [`${c.name} ↔ ${d.name}`, '35/100점', `${c.name}와 ${d.name}는 장난이 잦아요.`],
+      [`${c.name} ↔ ${d.name}`, '35/100점', `${c.name}과 ${d.name}는 장난이 잦아요.`],   // 저장된 글의 "박서연와"는 보여 줄 때 "박서연과"로 고쳐요
     ]);
     // 다른 회차 보고서에는 현재 회차 자리표·역할 자리·AI 메모를 섞지 않습니다.
     const other = doc.rounds.find((x) => x.id !== roundId);

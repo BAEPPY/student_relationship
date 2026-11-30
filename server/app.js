@@ -11,6 +11,8 @@ import { ensureRounds, currentRound, findRound, roundRoom, roundView, makeRound,
 import { analyzeHistory, historyForAi } from './history.js';
 import { detectGroups } from './cliques.js';
 import { backupOf, restoreRoom, carriedRoles } from './import.js';
+import { mapStudentReportTexts, renameInAiTexts, repairAiJosa, wipeName } from './ai-texts.js';
+import { withJosa } from '../public/js/josa.js';
 import { KNOW_HOW, isIntro, parseKind, cleanHow, listKnown, knownSummary, removeStudentFromKnown, roundHasResponses } from './intro.js';
 import { purgeExpired, purgeAll, retentionView, roundExpiresAt, dropStaleAiSeating, RETENTION_MONTHS } from './retention.js';
 import { DEFAULT_ROLES, TRAITS, BODY_TRAITS, SELECTION_CRITERIA, normalizeRoles, roomRoles, previousRoleIds, parseHistoryText, validateProfile, validateBody, validateApplication, applicantCounts } from './roles.js';
@@ -177,7 +179,8 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
   async function requireRoom(req) {
     const room = await store.findRoomByAdminToken(req.params.adminToken);
     if (!room) throw new HttpError(404, '교실을 찾을 수 없어요. 관리자 링크를 확인해 주세요.');
-    return applyRetention(ensureRounds(room));
+    // 저장된 AI 글의 조사를 이름에 맞게 고쳐서 보여 줍니다 (예전 분석의 "강채범를" 같은 표기)
+    return applyRetention(repairAiJosa(ensureRounds(room)));
   }
 
   async function requireStudent(req) {
@@ -832,7 +835,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
       if (room.studentReports) {
         delete room.studentReports[student.id];   // 그 학생의 AI 상담 도움말
         const name = String(student.name || '').trim();
-        if (name.length >= 2) for (const report of Object.values(room.studentReports)) mapStudentReportTexts(report, (t) => t.split(name).join('(삭제된 학생)'));
+        if (name.length >= 2) for (const report of Object.values(room.studentReports)) mapStudentReportTexts(report, (t) => wipeName(t, name));
       }
     });
     res.json(teacherView(req, room));
@@ -1101,7 +1104,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
           if (reason.length > LIMITS.reason) throw bad(`이유는 ${LIMITS.reason}자 이하로 적어 주세요.`);
           if (r.type === 'bad' && textLength(reason) < BAD_REASON_MIN) {
             const name = room.students.find((s) => s.id === toId)?.name || '';
-            throw bad(`${name}와(과) 예전에 안 좋은 사이였던 이유를 ${BAD_REASON_MIN}자 이상 직접 적어 주세요. (지금 ${textLength(reason)}자)`);
+            throw bad(`${withJosa(name, '와')} 예전에 안 좋은 사이였던 이유를 ${BAD_REASON_MIN}자 이상 직접 적어 주세요. (지금 ${textLength(reason)}자)`);
           }
           if (r.type !== 'know') {
             const same = prev[toId] && prev[toId].type === r.type && prev[toId].reason === reason && !(prev[toId].tags || []).length;
@@ -1129,7 +1132,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
         if (reason.length > LIMITS.reason) throw bad(`이유는 ${LIMITS.reason}자 이하로 적어 주세요.`);
         if (r.type === 'bad' && textLength(reason) < BAD_REASON_MIN) {
           const name = room.students.find((s) => s.id === toId)?.name || '';
-          throw bad(`${name}와(과) 안 좋은 사이인 이유를 ${BAD_REASON_MIN}자 이상 직접 적어 주세요. (지금 ${textLength(reason)}자)`);
+          throw bad(`${withJosa(name, '와')} 안 좋은 사이인 이유를 ${BAD_REASON_MIN}자 이상 직접 적어 주세요. (지금 ${textLength(reason)}자)`);
         }
         const unchanged = prev[toId] && prev[toId].type === r.type && prev[toId].reason === reason && JSON.stringify(prev[toId].tags || []) === JSON.stringify(tags);
         next[toId] = { type: r.type, tags, reason, updatedAt: unchanged ? prev[toId].updatedAt : now };
@@ -1615,50 +1618,11 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     if (a.explanations) delete a.explanations[student.id];
     const name = String(student.name || '').trim();
     if (name.length < 2) return;
-    const wipe = (t) => (typeof t === 'string' ? t.split(name).join('(삭제된 학생)') : t);
+    const wipe = (t) => (typeof t === 'string' ? wipeName(t, name) : t);
     a.notes = wipe(a.notes);
     for (const p of a.pairs) p.reason = wipe(p.reason);
     for (const sid of Object.keys(a.explanations || {})) a.explanations[sid] = wipe(a.explanations[sid]);
     a.warnings = (a.warnings || []).map(wipe);
-  }
-
-  /**
-   * 학생 이름을 바꾸면 AI 분석·AI 자리 배정안의 글에 실명으로 들어 있던 옛 이름도 새 이름으로 바꿉니다.
-   * (가명 처리는 지금 명단의 이름만 알아서, 그대로 두면 다음 AI 요청 때 옛 실명이 프롬프트에 섞여 나갑니다.)
-   */
-  function renameInAiTexts(room, oldName, newName) {
-    const from = String(oldName || '').trim();
-    if (from.length < 2 || from === newName) return;
-    const swap = (t) => (typeof t === 'string' ? t.split(from).join(newName) : t);
-    for (const round of room.rounds || []) {
-      const a = round.aiAnalysis;
-      if (!a) continue;
-      a.summary = swap(a.summary);
-      for (const p of a.pairs || []) { p.analysis = swap(p.analysis); p.advice = swap(p.advice); p.conflictType = swap(p.conflictType); }
-      for (const s of a.students || []) {
-        s.summary = swap(s.summary); s.strengths = swap(s.strengths); s.watch = swap(s.watch);
-        for (const f of s.roleFit || []) f.reason = swap(f.reason);
-      }
-    }
-    for (const report of Object.values(room.studentReports || {})) mapStudentReportTexts(report, swap);   // 학생별 AI 상담 도움말
-    for (const round of room.rounds || []) {
-      const b = round.aiSeating;
-      if (!b) continue;
-      b.notes = swap(b.notes);
-      for (const p of b.pairs || []) p.reason = swap(p.reason);
-      for (const sid of Object.keys(b.explanations || {})) b.explanations[sid] = swap(b.explanations[sid]);
-      b.warnings = (b.warnings || []).map(swap);
-    }
-  }
-
-  /** 학생별 AI 상담 도움말의 모든 글에 fn 을 적용합니다 (이름 바꾸기·삭제 때 실명 정리용) */
-  function mapStudentReportTexts(report, fn) {
-    if (!report || typeof report !== 'object') return;
-    const f = (t) => (typeof t === 'string' ? fn(t) : t);
-    report.overview = f(report.overview); report.trend = f(report.trend); report.cautions = f(report.cautions);
-    for (const w of report.watchPoints || []) { w.title = f(w.title); w.detail = f(w.detail); }
-    if (report.counseling) { report.counseling.approach = f(report.counseling.approach); report.counseling.questions = (report.counseling.questions || []).map(f); report.counseling.tips = (report.counseling.tips || []).map(f); }
-    if (report.parentTalk) { report.parentTalk.opening = f(report.parentTalk.opening); report.parentTalk.points = (report.parentTalk.points || []).map(f); report.parentTalk.closing = f(report.parentTalk.closing); }
   }
 
   /** 삭제된 학생의 흔적을 AI 분석 결과에서 지웁니다. 자유 서술에 남은 이름은 '(삭제된 학생)'으로 바꿉니다. */
@@ -1668,7 +1632,7 @@ export function createApp({ store = new FileStore(null), baseUrl = process.env.B
     a.students = (a.students || []).filter((s) => s.id !== student.id);
     const name = String(student.name || '').trim();
     if (name.length < 2) return;
-    const wipe = (t) => (typeof t === 'string' ? t.split(name).join('(삭제된 학생)') : t);
+    const wipe = (t) => (typeof t === 'string' ? wipeName(t, name) : t);
     a.summary = wipe(a.summary);
     for (const p of a.pairs) { p.analysis = wipe(p.analysis); p.advice = wipe(p.advice); p.conflictType = wipe(p.conflictType); }
     for (const s of a.students) {

@@ -1,5 +1,6 @@
 import { api, el, toast, setChildren, setupPageNav, fmtDate, TYPE_ICON } from './common.js';
 import { parseTeacherNotes } from './notes-parser.js';
+import { withJosa } from './josa.js';
 import { seatingMetrics, repairSeatAssignment, sameSeatConfig } from './seating-compare.js';
 import { deskmatePairs } from './seat-geometry.js';
 import { buildPastPenalty, makeCostModel } from './seat-cost.js';
@@ -426,7 +427,7 @@ function evaluate() {
     if (unmet <= 0) continue;
     for (const seatId of open.slice(0, unmet)) {
       const sid = seats[seatId];
-      if (sid) { infos.push(`${seatLabel(seatId)}: ${name} 자리인데 담당이 아닌 ${nameOf(sid)}이(가) 앉아 있어요.`); conflictSeats.add(seatId); }
+      if (sid) { infos.push(`${seatLabel(seatId)}: ${name} 자리인데 담당이 아닌 ${withJosa(nameOf(sid), '이')} 앉아 있어요.`); conflictSeats.add(seatId); }
     }
     for (const sid of holders) {
       if (unmet <= 0) break;

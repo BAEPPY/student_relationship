@@ -5,6 +5,7 @@ import { FileStore } from '../server/store.js';
 import { PgStore } from '../server/pgstore.js';
 import { FakePool } from './fake-pg.js';
 import { purgeAll } from '../server/retention.js';
+import { withJosa } from '../public/js/josa.js';
 
 const layout = { blocks: [{ cols: 2, rows: 1 }] };
 const aiReply = (params) => ({ stop_reason: 'end_turn', content: [{type:'text', text:JSON.stringify(
@@ -277,7 +278,7 @@ test('학생별 상담 보고서: 문서·파일 내려받기, AI 상담 도움�
   const sent=JSON.stringify(seen.at(-1));
   assert.ok(!sent.includes(a.name)&&!sent.includes(b.name)&&!sent.includes(a.id),'프롬프트에 실명·id 없음');
   const flat=JSON.stringify(doc.blocks);
-  assert.ok(flat.includes(`${a.name}은 차분해요.`),'가명이 실명으로');
+  assert.ok(flat.includes(`${withJosa(a.name,'은')} 차분해요.`),'가명이 실명으로 (조사는 이름의 받침에 맞게)');
   assert.ok(flat.includes('“다른 친구와 서먹해 보여요.”')&&!flat.includes(`“${b.name}와 서먹`),'학부모 멘트에서는 다른 학생을 가림');
   assert.ok(!(await call(`${route}/report.json?ai=0`)).blocks.some(bl=>bl.type==='heading'&&bl.text.endsWith('AI 상담 도움말')));
   // 자료가 바뀌면 안내
