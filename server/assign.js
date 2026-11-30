@@ -16,6 +16,9 @@
 //   ① 점수가 높은 지망부터 탐욕적으로 배정 (같은 점수는 seed 로 섞은 순서 → 같은 seed 면 같은 결과)
 //   ② 지원서가 없거나 지망이 모두 찬 학생은 지원자가 적은 역할의 빈자리부터 배치 (제외 규칙·감점 고려)
 //   ③ 한 명 이동 · 두 명 교환 · 빈자리 연쇄 이동으로 총점(점수 합 − 감점)이 오르는 동안 개선 (국소 탐색, 횟수 제한)
+//      단, 누군가를 지금보다 덜 원하는 자리로 보내는 변화는 받아들이지 않아요 (같이 두면 안 되는 쌍을 줄일 때만 예외).
+//      → 같은 역할에 몰리면 지망을 몇 개 적었는지와 상관없이 지망 순위 · 정성 점수(같으면 추첨)로 정해지고,
+//        1지망만 적은 학생이 2 · 3지망을 적은 학생을 밀어내고 자리를 얻는 일이 없어요.
 //   Math.random 은 쓰지 않고 작은 시드 난수(mulberry32)만 씁니다.
 //
 // assignRoles({ students, roles, applications, excluded, relations, apartPairs, seed })
@@ -339,10 +342,18 @@ function fillRemaining(P, state, rng) {
 
 function localSearch(P, state, rng, maxIterations = MAX_ITERATIONS) {
   const order = shuffle(P.students.map((s) => s.id), rng);
+  // 공정성: 총점이 오르더라도 누군가를 지금보다 덜 원하는 자리(또는 미배정)로 보내는 변화는 받아들이지 않아요.
+  // 그러지 않으면 2 · 3지망을 적어 둔 학생이 "옮겨도 점수가 덜 깎이는 학생"이 되어 1지망에서 밀려나고,
+  // 1지망만 적은 학생이 그 자리를 넘겨받게 됩니다 (지망을 적게 쓸수록 유리해지는 문제).
+  // 같이 두면 안 되는 쌍을 줄이는 변화만은 예외로 둡니다.
+  const liking = (sid, roleId) => (roleId ? scoreOf(P, sid, roleId) : -1);   // 미배정은 어떤 자리보다 못해요
+  const worse = (sid, from, to) => liking(sid, to) < liking(sid, from) - EPS;
   for (let iter = 0; iter < maxIterations; iter++) {
     let best = null;
     // 총점이 오르거나, 총점은 같은데 충돌 쌍이 줄어드는 변화만 받아들임 (사전식 증가 → 반드시 끝남)
-    const consider = (delta, conflictDelta, apply) => {
+    // unfair = 이 변화로 손해 보는 학생이 있음 → 충돌 쌍이 줄어들 때만 허용
+    const consider = (delta, conflictDelta, apply, unfair = false) => {
+      if (unfair && conflictDelta >= 0) return;
       if (!(delta > EPS || (delta > -EPS && conflictDelta < 0))) return;
       if (!best || delta > best.delta + EPS || (Math.abs(delta - best.delta) <= EPS && conflictDelta < best.conflictDelta)) {
         best = { delta, conflictDelta, apply };
@@ -362,7 +373,7 @@ function localSearch(P, state, rng, maxIterations = MAX_ITERATIONS) {
         const confFrom = from ? conflictsIn(P, state, sid, from) : 0;
         let delta = scoreOf(P, sid, r.id) - (from ? scoreOf(P, sid, from) : 0) - CONFLICT_PENALTY * (confTo - confFrom);
         if (!from) delta += penNow - penAfterFill;
-        consider(delta, confTo - confFrom, () => { unplace(state, sid); place(state, sid, r.id); });
+        consider(delta, confTo - confFrom, () => { unplace(state, sid); place(state, sid, r.id); }, worse(sid, from, r.id));
       }
     }
 
@@ -381,7 +392,7 @@ function localSearch(P, state, rng, maxIterations = MAX_ITERATIONS) {
         consider(delta, after - before, () => {
           unplace(state, a); unplace(state, b);
           place(state, a, rb); place(state, b, ra);
-        });
+        }, worse(a, ra, rb) || worse(b, rb, ra));
       }
     }
 
@@ -393,7 +404,7 @@ function localSearch(P, state, rng, maxIterations = MAX_ITERATIONS) {
         const before = conflictsIn(P, state, a, ra);
         const after = conflictsIn(P, state, u, ra, a);
         const delta = scoreOf(P, u, ra) - scoreOf(P, a, ra) - CONFLICT_PENALTY * (after - before);
-        consider(delta, after - before, () => { unplace(state, a); place(state, u, ra); });
+        consider(delta, after - before, () => { unplace(state, a); place(state, u, ra); }, true);   // 자리를 내준 학생은 언제나 손해
       }
     }
 
@@ -410,7 +421,7 @@ function localSearch(P, state, rng, maxIterations = MAX_ITERATIONS) {
             const delta = scoreOf(P, u, Y) + scoreOf(P, v, X.id) - scoreOf(P, v, Y) - CONFLICT_PENALTY * (after - before) + (penNow - penAfterFill);
             consider(delta, after - before, () => {
               unplace(state, v); place(state, v, X.id); place(state, u, Y);
-            });
+            }, worse(v, Y, X.id));
           }
         }
       }

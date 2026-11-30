@@ -288,3 +288,83 @@ describe('성능', () => {
     assert.deepEqual(repaired.assignments, result.assignments);
   });
 });
+
+describe('공정성: 지망을 몇 개 적었는지로 유리해지지 않음', () => {
+  const students = S('한지망', '세지망');
+  const roles = R(['r', '칭찬 수집가', 1], ['x', '오늘의 기록관', 1], ['y', '우유배달 왔소', 1]);
+  const wins = (applications, seeds = 200) => {
+    let count = 0;
+    for (let seed = 1; seed <= seeds; seed++) {
+      const result = assignRoles({ students, roles, applications, seed });
+      checkInvariants(result, { students, roles });
+      if (roleOf(result, 's1') === 'r') count++;
+    }
+    return count;
+  };
+
+  test('정성이 같으면 1지망만 적은 학생과 세 지망을 적은 학생이 반반 추첨', () => {
+    const count = wins({ s1: app(choice('r')), s2: app(choice('r'), choice('x'), choice('y')) });
+    assert.ok(count >= 70 && count <= 130, `1지망만 적은 학생이 200번 중 ${count}번 얻었어요 (반반이어야 해요)`);
+  });
+
+  test('더 정성껏 쓴 학생이 얻음: 2·3지망을 적었다고 1지망에서 밀려나지 않음', () => {
+    assert.equal(wins({ s1: app(choice('r')), s2: app(choice('r', LONG), choice('x'), choice('y')) }), 0);
+    assert.equal(wins({ s1: app(choice('r', LONG)), s2: app(choice('r'), choice('x'), choice('y')) }), 200);
+    // 1지망만 적고 얻지 못한 학생은 남는 역할에 배정되고, 세 지망을 적은 학생은 1지망을 지켜요
+    const result = assignRoles({ students, roles, applications: { s1: app(choice('r')), s2: app(choice('r', LONG), choice('x'), choice('y')) }, seed: 7 });
+    assert.equal(roleOf(result, 's2'), 'r');
+    assert.match(result.explanations.s2, /^1지망 ✓/);
+    assert.match(result.explanations.s1, /^지망한 역할이 모두 차서 빈자리인/);
+    assert.deepEqual(result.unassigned, []);
+  });
+
+  test('학급 규모: 몰린 역할을 1지망으로 쓴 학생이 그 역할을 얻는 비율이 지망 수와 무관', () => {
+    const got = { 1: 0, 2: 0, 3: 0 };
+    const all = { 1: 0, 2: 0, 3: 0 };
+    for (let seed = 1; seed <= 150; seed++) {
+      const rng = mulberry32(seed * 7919);
+      const classRoles = R(...Array.from({ length: 13 }, (_, i) => [`r${i}`, `역할 ${i + 1}`, 2]));
+      const classStudents = Array.from({ length: 26 }, (_, i) => ({ id: `s${i + 1}`, name: `학생${i + 1}` }));
+      const applications = {};
+      const wanted = {};
+      const count = {};
+      classStudents.forEach((s, i) => {
+        const n = (i % 3) + 1;                                                          // 1지망만 · 2지망까지 · 3지망까지를 고르게
+        const first = rng() < 0.6 ? Math.floor(rng() * 3) : 3 + Math.floor(rng() * 10);   // 역할 3개(r0~r2)에 지원이 몰림
+        const picks = [first];
+        while (picks.length < n) { const r = 3 + Math.floor(rng() * 10); if (!picks.includes(r)) picks.push(r); }
+        applications[s.id] = app(...picks.map((r) => choice(`r${r}`)));
+        wanted[s.id] = `r${first}`;
+        count[s.id] = n;
+      });
+      const result = assignRoles({ students: classStudents, roles: classRoles, applications, seed });
+      checkInvariants(result, { students: classStudents, roles: classRoles });
+      for (const s of classStudents) {
+        if (!['r0', 'r1', 'r2'].includes(wanted[s.id])) continue;
+        all[count[s.id]]++;
+        if (roleOf(result, s.id) === wanted[s.id]) got[count[s.id]]++;
+      }
+    }
+    const rate = (n) => got[n] / all[n];
+    const text = [1, 2, 3].map((n) => `${n}개 적음 ${(rate(n) * 100).toFixed(1)}%`).join(' · ');
+    assert.ok(Math.abs(rate(1) - rate(3)) < 0.08, text);
+    assert.ok(Math.abs(rate(1) - rate(2)) < 0.08, text);
+  });
+
+  test('같이 두면 안 되는 쌍을 떼어 놓을 때만은 덜 원하는 자리(2지망)로 옮길 수 있음', () => {
+    const four = S('김하늘', '이도윤', '박서연', '최지우');
+    const pairRoles = R(['x', '체육 부장님', 2], ['y', '우유배달 왔소', 2]);
+    const applications = { s1: app(choice('x'), choice('y')), s2: app(choice('x'), choice('y')), s3: app(choice('y'), choice('x')), s4: app(choice('y'), choice('x')) };
+    for (const seed of [1, 2, 3, 4, 5]) {
+      // 안 좋은 사이가 없으면 모두 1지망 그대로
+      const calm = assignRoles({ students: four, roles: pairRoles, applications, seed });
+      assert.equal(calm.stats.firstChoice, 4, `seed ${seed}`);
+      // 안 좋은 사이인 두 학생이 같은 역할에 몰리면 한 쌍이 2지망으로 자리를 바꿔 떼어 놓아요
+      const result = assignRoles({ students: four, roles: pairRoles, applications, relations: [{ from: 's1', to: 's2', type: 'bad' }], seed });
+      checkInvariants(result, { students: four, roles: pairRoles });
+      assert.notEqual(roleOf(result, 's1'), roleOf(result, 's2'), `seed ${seed}`);
+      assert.equal(result.stats.firstChoice, 2, `seed ${seed}`);
+      assert.equal(result.stats.secondChoice, 2, `seed ${seed}`);
+    }
+  });
+});
