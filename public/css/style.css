@@ -375,8 +375,33 @@ kbd.token { font-family: monospace; font-size: 12px; background: var(--gray-100)
 .seat:hover { transform: translateY(-1px); box-shadow: var(--shadow); }
 .seat.empty { background: #fff; border-style: dashed; color: var(--gray-500); font-weight: 500; }
 .seat.selected { outline: 3px solid var(--blue); outline-offset: 2px; }
-.seat.conflict { border-color: var(--red); background: #ffe9ec; color: #b3273a; }
-.seat.pinned { border-color: var(--orange); }
+/* 자리 색 단계 (public/js/seat-level.js): 빨강 = 바꿔 주세요 · 노랑 = 주의 · 초록 = 괜찮아요. 색을 구분하기 어려운 분을 위해 왼쪽 위에 ✕ · ! 표시도 함께 붙여요 */
+.seat.level-bad { border-color: var(--red); border-width: 2px; background: #ffe3e7; color: #a81f33; }
+.seat.level-warn { border-color: #e3ab12; background: #fff5cf; color: #7a5200; }
+.seat.level-ok { border-color: #7cc592; background: #e8f7ec; color: #1e6b32; }
+.seat .seat-level { position: absolute; top: 3px; left: 4px; width: 15px; height: 15px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; line-height: 1; color: #fff; }   /* 자리 안쪽 왼쪽 위 (바깥에 두면 옆자리 📍 와 겹쳐요) */
+.seat .seat-level.bad { background: #e23d52; }
+.seat .seat-level.warn { background: #f0b400; color: #4a3200; }
+.seat.level-bad .seat-zone, .seat.level-warn .seat-zone { left: 22px; }
+.seat.pinned .pin { background: var(--orange); }   /* 📌 고정한 자리: 테두리 색은 단계 색에 양보하고 핀 배지를 주황으로 */
+.seat-legend { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--gray-300); }
+.seat-legend-row { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: center; font-size: 14px; }
+.seat-legend-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.seat-legend-swatch { width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; line-height: 1; }
+.seat-legend-swatch.bad { background: #ffe3e7; border-color: var(--red); color: #a81f33; }
+.seat-legend-swatch.warn { background: #fff5cf; border-color: #e3ab12; color: #7a5200; }
+.seat-legend-swatch.ok { background: #e8f7ec; border-color: #7cc592; }
+.seat-legend-help { margin: 8px 0 0; font-size: 12.5px; text-align: center; }
+.seat-legend-picked { margin: 10px auto 0; max-width: 560px; padding: 8px 12px; border-radius: 10px; border: 1.5px solid; font-size: 14px; }
+.seat-legend-picked.bad { background: #fff0f2; border-color: var(--red); }
+.seat-legend-picked.warn { background: #fffaea; border-color: #e3ab12; }
+.seat-legend-picked.ok { background: #f1faf3; border-color: #7cc592; }
+.seat-legend-picked ul, .level-list { list-style: none; padding-left: 0; margin: 6px 0; }
+.seat-legend-picked li, .level-list li { position: relative; padding-left: 18px; margin: 3px 0; }
+.level-dot { position: absolute; left: 0; top: .45em; width: 10px; height: 10px; border-radius: 50%; }
+.level-dot.bad { background: #e23d52; }
+.level-dot.warn { background: #f0b400; }
+.level-dot.none { background: var(--gray-300); width: 6px; height: 6px; left: 2px; top: .6em; }
 .seat .pin { position: absolute; top: -8px; right: -6px; font-size: 14px; background: #fff; border-radius: 50%; padding: 2px; box-shadow: 0 1px 3px rgba(0,0,0,.2); line-height: 1; }
 .seat-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 84px; padding: 0 4px; }
 .print-only { display: none; }
@@ -397,8 +422,8 @@ kbd.token { font-family: monospace; font-size: 12px; background: var(--gray-100)
 .seat-chart.zone-mode .seat.zone-ac { background: #e7f4ff; border-color: #4aa3df; }
 .seat-chart.zone-mode .seat.empty.zone-ac { background: #e7f4ff; }
 /* 🎒 역할 자리: 1인 1역 담당 학생이 앉는 자리. 오른쪽 아래 역할 이름 배지(말줄임) + 초록 테두리, 지정 모드에서는 자리를 눌러 지정·해제 */
-.seat .seat-role { position: absolute; right: 3px; bottom: 2px; max-width: 66%; font-size: 10px; line-height: 1.3; font-weight: 600; color: #1e6b32; background: #e6f6ea; border-radius: 6px; padding: 1px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.seat.role-seat:not(.conflict) { border-color: #3c9a5a; }
+.seat .seat-role { position: absolute; right: 3px; bottom: 2px; max-width: 66%; font-size: 10px; line-height: 1.3; font-weight: 600; color: #1e6b32; background: rgba(255,255,255,.82); border-radius: 6px; padding: 1px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seat.role-seat.empty { border-color: #3c9a5a; }
 .seat-chart.role-mode .seat { cursor: copy; }
 .seat-chart.role-mode .seat.role-seat { background: #e6f6ea; border-color: #2f8a4c; }
 .seat-chart.role-mode .seat.empty.role-seat { background: #e6f6ea; }
@@ -420,7 +445,7 @@ kbd.token { font-family: monospace; font-size: 12px; background: var(--gray-100)
 @media print {
   .seat-chart .seat { background: #efefef !important; border: 1.5px solid #9a9a9a !important; color: #111 !important; box-shadow: none !important; outline: none !important; transition: none !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .seat-chart .seat.empty { background: #fff !important; border-style: dashed !important; color: #888 !important; }
-  .seat-chart .seat .seat-marks, .seat-chart .seat .seat-zone, .seat-chart .seat .seat-role { display: none !important; }
+  .seat-chart .seat .seat-marks, .seat-chart .seat .seat-zone, .seat-chart .seat .seat-role, .seat-chart .seat .seat-level { display: none !important; }
   /* 교탁: 인쇄 창에서 '배경 그래픽'을 꺼도 사라지지 않도록 테두리 있는 회색 상자 + 검정 글자 */
   .seat-chart .podium { background: #e4e4e4 !important; color: #111 !important; border: 1.5px solid #9a9a9a; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
